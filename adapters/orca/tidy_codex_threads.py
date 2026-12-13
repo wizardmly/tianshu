@@ -1,6 +1,8 @@
 """Group Orca workers in the Codex sidebar and name untitled threads on demand."""
 import argparse
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
+import getpass
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -14,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+from urllib.parse import quote
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -72,14 +75,16 @@ def new_name(cwd, name, message):
     name = (name or "").strip()
     if name and name != "Look around" and not name.startswith((PREAMBLE, "[Orca:")):
         return None
-    folder = posixpath.basename(normalize_path(cwd)) or "orca"
+    folder = posixpath.basename(redact_locations(normalize_path(cwd)).rstrip("/")) or "orca"
     title = name if name == "Look around" else summary(message or "")
     if check_secrets(folder):
         folder = "orca"
     if check_secrets(title):
         title = "Orca Worker"
-    label = f"[{redact_locations(folder)[:32]}] {redact_locations(title)}"
-    return label if len(label) <= 90 else label[:89].rstrip() + "…"
+    label = f"[{folder[:32]}] {redact_locations(title)}"
+    if len(label) > 90:
+        label = label[:89].rstrip() + "…"
+    return None if label == name else label
 
 
 def state_db(home):
@@ -94,8 +99,14 @@ def state_db(home):
     return path
 
 
+def sqlite_uri(path):
+    path = quote(normalize_path(path), safe="/:")
+    prefix = "file:////" if path.startswith("//") else "file:///"
+    return prefix + path.lstrip("/") + "?mode=ro"
+
+
 def pending_threads(home, bots, section):
-    uri = state_db(home).resolve().as_uri() + "?mode=ro"
+    uri = sqlite_uri(state_db(home).resolve())
     pending = []
     with closing(sqlite3.connect(uri, uri=True, timeout=2)) as db:
         # Explicit projections validate the schema even when both tables are empty.
@@ -115,9 +126,12 @@ def pending_threads(home, bots, section):
 
 
 @contextmanager
-def lock():
-    path = Path(tempfile.gettempdir()) / "tianshu-orca-tidy.lock"
-    with path.open("a+b") as handle:
+def lock(home):
+    user = os.getuid() if hasattr(os, "getuid") else quote(getpass.getuser(), safe="")
+    digest = sha256(normalize_path(home.resolve()).encode()).hexdigest()[:16]
+    path = Path(tempfile.gettempdir()) / f"tianshu-orca-tidy-{user}-{digest}.lock"
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "r+b") as handle:
         try:
             if os.name == "nt":
                 import msvcrt
@@ -128,7 +142,12 @@ def lock():
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
             raise RuntimeError("Cannot lock sidebar. Another tidy may be running.") from exc
-        yield
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 class RpcError(RuntimeError):
@@ -153,14 +172,10 @@ def app_server(home):
 
     def call(method, params):
         nonlocal request_id
-        request = {"jsonrpc": "2.0", "method": method, "params": params}
-        if method != "initialized":
-            request_id += 1
-            request["id"] = request_id
+        request_id += 1
+        request = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
         proc.stdin.write(json.dumps(request) + "\n")
         proc.stdin.flush()
-        if "id" not in request:
-            return
         deadline = time.monotonic() + 15
         while True:
             remaining = deadline - time.monotonic()
@@ -172,33 +187,47 @@ def app_server(home):
                 raise RuntimeError(f"{method} timed out") from None
             if line is None:
                 raise RuntimeError(f"Codex closed stdout during {method}")
+            if not line.strip():
+                continue
             reply = json.loads(line)
             if reply.get("id") != request_id or "method" in reply:
                 continue
-            if "error" in reply:
+            if reply.get("error") is not None:
                 raise RpcError(f"{method} failed")
             return reply["result"]
 
-    with subprocess.Popen([exe, "app-server", "--listen", "stdio://"], stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8",
-                          env=dict(os.environ, CODEX_HOME=str(home)),
-                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
-        threading.Thread(target=read, daemon=True).start()
+    proc = subprocess.Popen([exe, "app-server", "--listen", "stdio://"], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace",
+                            env=dict(os.environ, CODEX_HOME=str(home)),
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    try:
+        call("initialize", {"clientInfo": {"name": "tianshu-orca-tidy", "version": "1.0.0"},
+                            "capabilities": {"experimentalApi": True}})
+        proc.stdin.write('{"jsonrpc":"2.0","method":"initialized","params":{}}\n')
+        proc.stdin.flush()
+        yield call
+    finally:
+        with suppress(OSError):
+            proc.stdin.close()
         try:
-            call("initialize", {"clientInfo": {"name": "tianshu-orca-tidy", "version": "1.0.0"},
-                                "capabilities": {"experimentalApi": True}})
-            call("initialized", {})
-            yield call
-        finally:
-            if proc.poll() is None:
-                proc.terminate()
+            for stop in (proc.terminate, proc.kill):
                 try:
-                    proc.wait(timeout=3)
+                    proc.wait(timeout=2)
+                    break
                 except subprocess.TimeoutExpired:
-                    proc.kill()
+                    stop()
+            else:
+                proc.wait(timeout=2)
+        finally:
+            # A wrapper's child can still hold the pipe and the reader's stream lock.
+            reader.join(timeout=1)
+            if not reader.is_alive():
+                proc.stdout.close()
 
 
-def apply_changes(call, section, pending, result):
+def section_id(call, section):
     sections = call("threadSection/list", {})["data"]
     if not isinstance(sections, list):
         raise RuntimeError("Invalid section list")
@@ -207,8 +236,14 @@ def apply_changes(call, section, pending, result):
         created = call("threadSection/create", {"name": section, "appearance": None})
         target = created.get("section", created)
     sid = target["id"]
-    if not isinstance(sid, str) or not sid:
+    if not isinstance(sid, str) or not sid.strip():
         raise RuntimeError("Invalid section ID")
+    return sid
+
+
+def apply_changes(call, section, pending, result):
+    if any(item["move"] for item in pending):
+        sid = section_id(call, section)
     for item in pending:
         tid = item["id"]
         if item["move"]:
@@ -231,7 +266,6 @@ def main(argv=None):
     parser.add_argument("--codex-home", type=Path)
     parser.add_argument("--orca-bots-dir", type=Path, default=Path.home() / ".orca" / "bots")
     parser.add_argument("--dry-run", action="store_true", help="preview changes without starting Codex")
-    parser.add_argument("--verbose", action="store_true", help="include individual planned changes")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     result = {"pending": 0, "moved": 0, "renamed": 0, "errors": []}
@@ -240,10 +274,13 @@ def main(argv=None):
         home = home.expanduser().resolve()
         if not args.section.strip() or check_secrets(args.section):
             raise ValueError("Invalid section name")
-        with lock():
-            missing, pending = pending_threads(home, args.orca_bots_dir.expanduser(), args.section)
+        bots = args.orca_bots_dir.expanduser()
+        if not bots.is_absolute():
+            bots = bots.resolve()
+        with lock(home):
+            missing, pending = pending_threads(home, bots, args.section)
             result["pending"] = len(pending)
-            if args.dry_run or args.verbose:
+            if args.dry_run:
                 result["section"] = redact_locations(args.section)
                 result["would_create_section"] = missing and bool(pending)
                 result["changes"] = pending

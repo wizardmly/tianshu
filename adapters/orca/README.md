@@ -64,18 +64,11 @@ python -B adapters/orca/export_episode.py --from-list ../items.json --root "~/.a
 
 在仓库根目录先运行第一行预览，核对后运行第二行。工具只读本地状态库，通过官方 `codex app-server` RPC 将未归档的 Orca 会话移入可折叠的 `Orca Workers` 分区，补齐标题并保留自定义名称。找不到数据库或结构不兼容时会报错退出。
 
-macOS / Linux
+macOS、Linux 和 Windows PowerShell
 
 ```sh
-python3 -B adapters/orca/tidy_codex_threads.py --dry-run
-python3 -B adapters/orca/tidy_codex_threads.py
-```
-
-Windows PowerShell
-
-```powershell
-py -3 -B adapters/orca/tidy_codex_threads.py --dry-run
-py -3 -B adapters/orca/tidy_codex_threads.py
+python -B adapters/orca/tidy_codex_threads.py --dry-run
+python -B adapters/orca/tidy_codex_threads.py
 ```
 
 无需后台常驻或开机自启。已打开的 Codex Desktop 窗口可能需要重启才能刷新侧栏缓存。
