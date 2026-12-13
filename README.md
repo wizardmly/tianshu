@@ -12,7 +12,7 @@
 ### 1. 克隆到本机
 
 ```sh
-git clone https://github.com/wizardmly/tianshu.git ~/.agent-core
+git clone https://github.com/wizardmly/tianshu.git "$HOME/.agent-core"
 cd ~/.agent-core
 ```
 
@@ -43,22 +43,72 @@ python -B -m unittest discover -s tests -v
 
 新库的列表为空，检查结果应为 `checked: 0`，无错误。按[记忆示例](memory/README.md)保存第一条胶囊后，重跑查询，用 `python -B core/recall.py show cache-revisit` 阅读原文。
 
-## 目录与接入
+## 接入你的宿主
+
+### Orca · 现成的[薄适配层](adapters/orca/README.md)
+
+**① 给现有 Bot 挂载（1 分钟）**
+
+打开 `~/.orca/bots/<bot>/SOUL.md`，把[轻地图](adapters/orca/templates/bot-mount-map.md)的 10 行粘到 `## Never` 之前，保留原有内容。也可以直接把这句话发给目标 Bot。
+
+> 读取 `~/.agent-core/adapters/orca/templates/bot-mount-map.md` 并挂载到你的 `SOUL.md`，保留原有的 `## Never`。
+
+**② 按同一模板建多个 Bot**
+
+在 Orca 界面新建空白 Bot，发上面那句话即可。也可以让主 Bot 替换 `<name>` 和职责后运行下面的命令，把地图预填到卡片里，收到后点「Create bot」。PowerShell 写法见[接入指南](adapters/orca/README.md)。
+
+```sh
+orca bot create --offer --name <name> --purpose '负责项目交付' --does "$(cat ~/.agent-core/adapters/orca/templates/bot-mount-map.md)"
+```
+
+所有 Bot 都指向同一个 `~/.agent-core`。`routing/` 改一次，各 Bot 下次读取就生效。`memory/episodes/` 按项目分目录，全局只读召回，能跨 Bot、跨项目查原文。重要交付由负责结单的 Bot 追加一张胶囊。
+
+**③ 派发、结单与回溯**
+
+派发和续派照[启动模板](adapters/orca/templates/orca-launch.md)选参数。大事结单后单向导出，隔月只记得几个词也能查。把尖括号换成实际值。PowerShell 下若脚本路径里的 `~` 未展开，先运行 `cd ~/.agent-core`，再去掉脚本路径的 `~/.agent-core/` 前缀。
+
+```sh
+python -B ~/.agent-core/adapters/orca/export_episode.py --item <n> --project <project>
+python -B ~/.agent-core/core/recall.py --query "<线索>"
+```
+
+### Claude Code / Codex CLI / Antigravity / pi / OpenClaw · 30 秒零代码挂载
+
+选一个宿主能持续读取的入口，追加下面的轻地图。新开会话后，试着让它查「上次离线缓存保留了什么」。
+
+| 宿主 | 常驻入口 |
+| --- | --- |
+| [Claude Code](https://code.claude.com/docs/en/memory) | `~/.claude/CLAUDE.md` 或项目 `CLAUDE.md` |
+| [Codex CLI](https://developers.openai.com/codex/guides/agents-md/) / [pi](https://docs.pi.dev/latest/quickstart) | 项目根目录的 `AGENTS.md` |
+| [Antigravity](https://antigravity.google/docs/rules/) | 工作区根目录的 `AGENTS.md` 或 `GEMINI.md` |
+| [OpenClaw](https://docs.openclaw.ai/help/faq/where-things-live-on-disk) | Agent 工作区的 `AGENTS.md`，也可放在按需调用的 Skill 入口 |
+| 其他编码 Agent / 自研 Harness | 支持的 `AGENTS.md`、系统提示或 Skill 入口 |
+
+```text
+天枢在 ~/.agent-core，以下路径和命令都相对这个目录，按需取用。
+选执行者时可参考 routing/policy.md，查 routing/bindings.json 的槽位，用 routing/catalog.json 核对能力。
+没配路由也能查共享记忆。运行 python -B core/recall.py --query "<线索>" 跨项目检索。
+用 python -B core/recall.py show <id> 核对原文、否定项和后续变更。
+大事收口时，有写权限就顺手在 memory/episodes/<项目>/YYYY-MM-DD-<唯一ID>.md 新建一张纯文本胶囊。
+写下取舍、踩坑、证据和下次会搜的词，去掉隐私和凭据，保留旧记录。
+```
+
+需要自动导出宿主任务记录或封装派发时，再按[适配约定](adapter-contract.md)在 `adapters/<host>/` 下补一层薄适配。
+
+### 目录速查
 
 | 入口 | 从这里开始 |
 | --- | --- |
-| [routing/](routing/policy.md) | 查看槽位、升档与交接规则，按需运行探针 |
-| [memory/](memory/README.md) | 编写胶囊，用 20 条中性查询抽查召回效果 |
+| [routing/](routing/policy.md) | 槽位、升档与能力探针 |
+| [memory/](memory/README.md) | 胶囊写法与 20 条召回样例 |
 | [core/](core/) | 解析、凭据检测、原子写入和本地检索 |
-| [adapter-contract.md](adapter-contract.md) | 查看派发、续派、审批、导出与启动五个动作 |
-| [adapters/orca/](adapters/orca/README.md) | 参考启动模板与单向导出器 |
-
-接入 pi、Claude Code 或其他宿主，可以先实现 `bootstrap` 和 `export_episode`。启动时把项目名和查询词交给 `recall.py`，结束时把脱敏结论写成胶囊。需要调度时，再把所选槽位转换为宿主支持的参数。
+| [adapter-contract.md](adapter-contract.md) | 派发、续派、审批、导出与启动 |
+| [adapters/orca/](adapters/orca/README.md) | Bot 挂载、派发模板与单向导出 |
 
 ## 隐私与安全
 
 `.gitignore` 默认排除本机的 `routing/catalog.json`、`routing/bindings.json` 和 `memory/episodes/**/*.md`。快照可能含模型目录和代理端口，胶囊可能含项目细节。请勿强制添加这些文件，原始任务导出和凭据也应留在仓库外。
 
-跨机同步时，可用独立私有仓库管理记忆目录。共享前运行 `recall.py check` 并人工复核内容和访问权限。检查器只能识别部分凭据。可在本机设置逗号分隔的 `AGENT_CORE_PRIVATE_TERMS`，让单测额外检查公开文件中的敏感词。
+跨机同步时，可用独立私有仓库管理记忆目录。共享前运行 `python -B core/recall.py check` 并人工复核内容和访问权限。检查器只能识别部分凭据。可在本机设置逗号分隔的 `AGENT_CORE_PRIVATE_TERMS`，让单测额外检查公开文件中的敏感词。
 
 [MIT License](LICENSE)

@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -23,11 +24,18 @@ class Episodes(unittest.TestCase):
         self.path = self.bank / "demo" / "2025-02-01-before.md"
         self.path.parent.mkdir(parents=True)
 
-    def cli(self, *args, code=0):
+    def cli(self, *args, code=0, root=None):
         proc = subprocess.run([sys.executable, "-B", str(ROOT / "core/recall.py"), "--root",
-                               str(self.root), *args], capture_output=True, encoding="utf-8", timeout=10)
+                               str(root or self.root), *args], capture_output=True, encoding="utf-8", timeout=10)
         self.assertEqual(proc.returncode, code, proc.stderr)
         return proc.stdout
+
+    def test_root_expands_user_without_shell(self):
+        write_capsule(self.root / "bank/memory/episodes/demo/item.md", {}, "缓存")
+        with patch.dict(os.environ, HOME=str(self.root), USERPROFILE=str(self.root)):
+            self.assertEqual(Path.home(), self.root)
+            report = self.cli("check", root="~/bank")
+        self.assertEqual(json.loads(report)["checked"], 1)
 
     def test_free_markdown(self):
         self.path.write_text("# 自选标题\n\n不删缓存。", encoding="utf-8")

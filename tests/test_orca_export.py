@@ -25,12 +25,20 @@ class ExportTests(unittest.TestCase):
         self.show = {"ok": True, "result": {"item": self.item,
                      "events": [{"kind": "commented", "data": {"text": "首审：午夜回归"}}]}}
 
-    def execute(self, *args, code=0):
+    def execute(self, *args, code=0, root=None):
         out = io.StringIO()
         with redirect_stdout(out):
-            status = exporter.main(["--root", str(self.root), "--json", *map(str, args)])
+            status = exporter.main(["--root", str(root or self.root), "--json", *map(str, args)])
         self.assertEqual(status, code, out.getvalue())
         return json.loads(out.getvalue())
+
+    def test_root_expands_user(self):
+        self.file.write_text(json.dumps(self.show), encoding="utf-8")
+        with patch.dict(os.environ, HOME=str(self.root), USERPROFILE=str(self.root)):
+            self.assertEqual(Path.home(), self.root)
+            result = self.execute("--from-file", self.file, root="~/bank")[0]
+        self.assertEqual(result["action"], "written")
+        self.assertEqual(parse_capsule(self.root / "bank" / result["path"])["number"], "7")
 
     def single(self, *args, code=0):
         self.file.write_text(json.dumps(self.show), encoding="utf-8")

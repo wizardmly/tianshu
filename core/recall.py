@@ -43,7 +43,7 @@ def format_row(row):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, default=ROOT)
+    parser.add_argument("--root", type=lambda value: Path(value).expanduser(), default=ROOT)
     parser.add_argument("action", choices=["list", "show", "check"], nargs="?", default="list")
     parser.add_argument("id", nargs="?")
     parser.add_argument("--project")

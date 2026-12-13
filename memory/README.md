@@ -31,6 +31,6 @@ artifacts: [reports/review.md]
 
 可省略头部，工具会从文件名、父目录和正文补齐线索。写入时用全库唯一 ID，按需加 `summary`、`commit_sha` 和指向 L3 脱敏报告的 `artifacts`。推翻决定另写新条，以 `supersedes` 引用旧 ID，不改旧文件。索引反查 `superseded_by`，展示旧文时按提示继续追至最新证据。
 
-先用 `python core/recall.py --query "离线缓存" --prefer-project demo` 看索引，再用 `show <id>` 读全文并核实否定项。`show <id> --json` 返回正文、元数据和替代关系。中文按相邻两字检索，英文标识符单独匹配。有查询时按相关度排序，命中同分时优先当前项目。无查询时当前项目排在最前。默认列出前 50 条，可增大 `--limit`，只有 `--project` 主动限定项目。用 `recall-eval.jsonl` 抽查跨月问法，命中关键词后仍需核查证据。
+先用 `python -B core/recall.py --query "离线缓存" --prefer-project demo` 看索引，再用 `show <id>` 读全文并核实否定项。`show <id> --json` 返回正文、元数据和替代关系。中文按相邻两字检索，英文标识符单独匹配。有查询时按相关度排序，命中同分时优先当前项目。无查询时当前项目排在最前。默认列出前 50 条，可增大 `--limit`，只有 `--project` 主动限定项目。用 `recall-eval.jsonl` 抽查跨月问法，命中关键词后仍需核查证据。
 
-`python core/recall.py check` 检查可读性、重复 ID、悬空引用、循环替代与高置信凭据。Git SHA、UUID 和脱敏任务 ID 可保留。写入前仍需人工去除隐私、原始日志和未识别的凭据。异常断电若遗留同名隐藏 `.tmp`，确认没有写者后再清理。
+`python -B core/recall.py check` 检查可读性、重复 ID、悬空引用、循环替代与高置信凭据。Git SHA、UUID 和脱敏任务 ID 可保留。写入前仍需人工去除隐私、原始日志和未识别的凭据。异常断电若遗留同名隐藏 `.tmp`，确认没有写者后再清理。

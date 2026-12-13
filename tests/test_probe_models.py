@@ -142,18 +142,14 @@ class ProbeTests(unittest.TestCase):
                 continue
             with self.subTest(suffix=suffix):
                 bindings, catalog = (json.loads(path.read_text(encoding="utf-8")) for path in paths)
-                self.verify_bindings(bindings, catalog)
-                if suffix == ".example.json":
-                    names = set(catalog["agy"]["models"]) | {m["slug"] for m in catalog["codex"]["models"]}
-                    self.assertTrue(set(bindings["blocked_models"]) <= names)
-                    for prefix in bindings["blocked_families"]:
-                        self.assertTrue(any(name.startswith(prefix) for name in names))
+                self.verify_bindings(bindings, catalog, example=suffix == ".example.json")
 
-    def verify_bindings(self, bindings, catalog):
-        levels = {m["slug"]: m["supported_reasoning_levels"] for m in catalog["codex"]["models"]}
+    def verify_example_structure(self, bindings, catalog, levels):
         self.assertEqual(set(bindings["slots"]), set("01234"))
-
-        agy = set(catalog["agy"]["models"])
+        names = set(catalog["agy"]["models"]) | set(levels)
+        self.assertTrue(set(bindings["blocked_models"]) <= names)
+        for prefix in bindings["blocked_families"]:
+            self.assertTrue(any(name.startswith(prefix) for name in names))
         for model, effort in bindings["escalation"]["automatic_ceiling"].items():
             if model != "antigravity":
                 self.assertIn(effort, levels[model])
@@ -164,22 +160,61 @@ class ProbeTests(unittest.TestCase):
         windows = {m["slug"]: m["context_window"] for m in catalog["codex"]["models"]}
         self.assertEqual(fallback["context_window"], windows[fallback["model"]])
 
+    def verify_bindings(self, bindings, catalog, *, example=False):
+        levels = {m["slug"]: m["supported_reasoning_levels"] if example else m.get("supported_reasoning_levels", [])
+                  for m in catalog.get("codex", {}).get("models", [])}
+        agy = set(catalog.get("agy", {}).get("models", []))
+        if example:
+            self.verify_example_structure(bindings, catalog, levels)
+        blocked = bindings.get("blocked_efforts", [])
+
         def verify(node):
             if isinstance(node, list):
                 for item in node:
                     verify(item)
             elif isinstance(node, dict):
-                if "agent" in node:
-                    model = node["model"]
-                    self.assertNotIn(model, bindings["blocked_models"])
-                    self.assertFalse(model.startswith(tuple(bindings["blocked_families"])))
-                    if node["agent"] == "codex":
-                        self.assertIn(node["effort"], levels[model])
-                        self.assertNotIn(node["effort"], bindings["blocked_efforts"])
+                agent = node.get("agent")
+                if example and "agent" in node:
+                    self.assertIn(agent, ("codex", "antigravity"))
+                if agent in ("codex", "antigravity"):
+                    model = node.get("model")
+                    self.assertIsInstance(model, str)
+                    self.assertNotIn(model, bindings.get("blocked_models", []))
+                    self.assertFalse(model.startswith(tuple(bindings.get("blocked_families", []))))
+                    if agent == "codex":
+                        self.assertIn(model, levels)
+                        self.assertIn(node.get("effort"), levels[model])
+                        self.assertNotIn(node["effort"], blocked)
                     else:
-                        self.assertEqual(node["agent"], "antigravity")
                         self.assertIn(model, agy)
-                        self.assertNotIn(model.split("-")[-1], bindings["blocked_efforts"])
+                        self.assertNotIn(model.split("-")[-1], blocked)
                 for value in node.values():
                     verify(value)
         verify(bindings)
+
+    def test_local_bindings_allow_custom_slots_and_single_cli(self):
+        draft = {"slots": {"draft": {"agent": "pi", "model": "custom"}}}
+        self.verify_bindings(draft, {"pi": {}})
+        self.verify_bindings(draft, {"codex": {"models": [{"slug": "unused"}]}})
+        catalog = {"codex": {"models": [{"slug": "sample", "supported_reasoning_levels": ["high"]}]}}
+        node = {"agent": "codex", "model": "sample", "effort": "high"}
+        self.verify_bindings({"slots": {"7": node}}, catalog)
+
+    def test_local_bindings_reject_unknown_or_blocked_choices(self):
+        catalog = {"codex": {"models": [{"slug": "sample", "supported_reasoning_levels": ["high"]}]},
+                   "agy": {"models": ["sample-high"]}}
+        codex = {"agent": "codex", "model": "sample", "effort": "high"}
+        agy = {"agent": "antigravity", "model": "sample-high"}
+        for node in (codex, agy):
+            for change, policy in (
+                ({"model": "unknown"}, {}),
+                ({}, {"blocked_models": [node["model"]]}),
+                ({}, {"blocked_families": ["sam"]}),
+                ({}, {"blocked_efforts": ["high"]}),
+            ):
+                bindings = {"custom": [{"agent": "pi", "child": {**node, **change}}], **policy}
+                with self.subTest(agent=node["agent"], change=change, policy=policy):
+                    with self.assertRaises(AssertionError):
+                        self.verify_bindings(bindings, catalog)
+        with self.assertRaises(AssertionError):
+            self.verify_bindings({"custom": {**codex, "effort": "unknown"}}, catalog)

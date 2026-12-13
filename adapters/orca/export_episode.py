@@ -223,7 +223,7 @@ def main(argv=None):
     source.add_argument("--from-list", type=Path)
     source.add_argument("--item", type=int)
     parser.add_argument("--project")
-    parser.add_argument("--root", type=Path, default=ROOT)
+    parser.add_argument("--root", type=lambda value: Path(value).expanduser(), default=ROOT)
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--json", action="store_true")

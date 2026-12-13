@@ -34,7 +34,19 @@ def binding_models(node):
                 yield from binding_models(value)
 
 
-def model_pattern(*documents):
+def local_model_names():
+    for path in LOCAL_DATA:
+        if not (ROOT / path).is_file():
+            continue
+        data = json.loads((ROOT / path).read_text(encoding="utf-8"))
+        if path == "routing/catalog.json":
+            yield from (m["slug"] for m in data.get("codex", {}).get("models", []))
+            yield from data.get("agy", {}).get("models", [])
+        else:
+            yield from binding_models(data)
+
+
+def model_pattern(*documents, local_names=()):
     models = []
     names, efforts = set(), set()
     for data in documents:
@@ -47,6 +59,8 @@ def model_pattern(*documents):
     names.update(m["slug"] for m in models)
     efforts.update(level for m in models for level in m["supported_reasoning_levels"])
     tokens = {part for name in names for part in name.split("-") if part and not part.isdecimal()}
+    # Local slugs may contain ordinary words or host names. Match them only in full.
+    names.update(name for name in local_names if isinstance(name, str) and name)
     # Individual words may occur inside schema fields such as supported_reasoning_levels.
     features = [re.escape(name) for name in sorted(names)]
     features.extend(r"(?<!_)" + re.escape(token) + r"(?!_)" for token in sorted(tokens - efforts))
@@ -86,14 +100,35 @@ def source_lines():
                 yield path, number, line
 
 
+def model_violations():
+    examples = [json.loads((ROOT / path).read_text(encoding="utf-8"))
+                for path in sorted(MODEL_DATA - LOCAL_DATA)]
+    pattern = model_pattern(*examples, local_names=local_model_names())
+    return [f"{path}:{n}" for path, n, line in source_lines()
+            if path not in MODEL_DATA and pattern.search(line.replace("Claude Code", ""))]
+
+
 class HardcodeBoundary(unittest.TestCase):
     def test_only_data_files_name_models(self):
-        pattern = model_pattern(*(json.loads((ROOT / path).read_text(encoding="utf-8"))
-                                  for path in sorted(MODEL_DATA)
-                                  if path not in LOCAL_DATA or (ROOT / path).is_file()))
-        # A host's product name may share a word with a local model.
-        self.assertEqual([f"{path}:{n}" for path, n, line in source_lines()
-                          if path not in MODEL_DATA and pattern.search(line.replace("Claude Code", ""))], [])
+        self.assertEqual(model_violations(), [])
+
+    def test_local_models_match_whole_names_only(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "routing").mkdir()
+            for path in MODEL_DATA - LOCAL_DATA:
+                shutil.copyfile(ROOT / path, root / path)
+            names = ["acme-" + word for word in ("codex", "beta", "alpha")]
+            catalog = {"codex": {"models": [{"slug": names[0]}]}, "agy": {"models": names[1:]}}
+            bindings = {"slots": {"custom": {"agent": "pi", "model": "acme-" + "base"}}}
+            (root / "routing/catalog.json").write_text(json.dumps(catalog), encoding="utf-8")
+            (root / "routing/bindings.json").write_text(json.dumps(bindings), encoding="utf-8")
+            doc = root / "guide.md"
+            doc.write_text("Codex CLI, alpha, beta, base, acme", encoding="utf-8")
+            with patch(__name__ + ".ROOT", root):
+                self.assertEqual(model_violations(), [])
+                doc.write_text(names[0] + "\n" + bindings["slots"]["custom"]["model"], encoding="utf-8")
+                self.assertEqual(model_violations(), ["guide.md:1", "guide.md:2"])
 
     def test_public_files_have_no_runtime_data_ports_or_secrets(self):
         for path in public_files():
@@ -132,7 +167,7 @@ class HardcodeBoundary(unittest.TestCase):
                     self.assertIsNone(PRIVATE_LOCATION.search(line), f"{path.relative_to(ROOT)}:{n}")
 
         with TemporaryDirectory() as directory, patch(__name__ + ".ROOT", Path(directory)):
-            episodes = ROOT / "memory/episodes"
+            episodes = Path(directory) / "memory/episodes"
             (episodes / "project").mkdir(parents=True)
             (episodes / ".gitkeep").write_text("keep", encoding="utf-8")
             (episodes / "project/item.md").write_text("bot: PrivateOne\nmodel: other-" + "1.2", encoding="utf-8")
