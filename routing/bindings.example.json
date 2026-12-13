@@ -1,0 +1,50 @@
+{
+  "confirmed_at": "2026-01-01",
+  "slots": {
+    "0": {
+      "controller": {"agent": "antigravity", "model": "reasoning-flagship-xhigh"}
+    },
+    "1": {
+      "implementation": {"agent": "codex", "model": "coder-primary", "effort": "xhigh"},
+      "design_or_review": {"agent": "antigravity", "model": "reasoning-flagship-xhigh"}
+    },
+    "2": {
+      "implementation": {"agent": "codex", "model": "coder-primary", "effort": "medium"},
+      "pre_escalation": "high",
+      "review_or_diagnosis": {"agent": "antigravity", "model": "reasoning-flagship-xhigh"},
+      "light_review": {"agent": "antigravity", "model": "reasoning-flagship-high"}
+    },
+    "3": {
+      "implementation": {"agent": "codex", "model": "coder-primary", "effort": "medium"},
+      "verification": {"agent": "antigravity", "model": "fast-verifier-xhigh"},
+      "secondary": {"agent": "antigravity", "model": "fast-verifier-high"},
+      "complex_verification_slot": 1
+    },
+    "4": {
+      "independent_reviewers": [
+        {"agent": "antigravity", "model": "reasoning-flagship-xhigh"},
+        {"agent": "codex", "model": "coder-primary", "effort": "xhigh"}
+      ],
+      "on_disagreement": "reuse_both_for_cross_examination"
+    }
+  },
+  "blocked_models": ["coder-legacy"],
+  "blocked_families": ["legacy-family-"],
+  "blocked_efforts": ["low"],
+  "escalation": {
+    "prefer_same_family": true,
+    "steps": ["medium", "high", "xhigh"],
+    "automatic_ceiling": {"coder-primary": "xhigh", "antigravity": "xhigh", "coder-long": "max"},
+    "main_above_ceiling": ["max", "ultra", "persistent"],
+    "requires": "explicit_owner_approval_above_ceiling",
+    "ordinary_review_at_ceiling": "stay"
+  },
+  "large_context_or_fallback": {
+    "agent": "codex", "model": "coder-long", "effort": "max",
+    "context_window": 500000,
+    "always_use_max": true,
+    "signals": ["context_pressure", "stalled_progress", "primary_unavailable_or_rate_limited"],
+    "fixed_context_threshold": null,
+    "long_analysis_alternative": {"agent": "antigravity", "model": "reasoning-flagship-xhigh"}
+  }
+}

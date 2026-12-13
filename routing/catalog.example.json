@@ -1,0 +1,52 @@
+{
+  "probed_at": "2026-01-01T00:00:00+00:00",
+  "env": {
+    "os": "Linux",
+    "release": "6.0.0",
+    "machine": "x86_64",
+    "python": "3.12.0"
+  },
+  "agy": {
+    "version": "1.0.0",
+    "models": [
+      "reasoning-flagship-xhigh",
+      "reasoning-flagship-high",
+      "fast-verifier-xhigh",
+      "fast-verifier-high",
+      "legacy-family-high"
+    ]
+  },
+  "codex": {
+    "version": "1.0.0",
+    "code_mode_host": "sibling",
+    "config_toml_exists": true,
+    "base_url_host": "https://api.example.invalid",
+    "catalog_source": "model_catalog_json",
+    "models": [
+      {
+        "slug": "coder-primary",
+        "tool_mode": "code_mode_only",
+        "supported_reasoning_levels": ["medium", "high", "xhigh", "max", "ultra", "persistent"],
+        "priority": 1,
+        "context_window": 100000
+      },
+      {
+        "slug": "coder-long",
+        "tool_mode": "code_mode_only",
+        "supported_reasoning_levels": ["medium", "high", "xhigh", "max"],
+        "priority": 2,
+        "context_window": 500000
+      },
+      {
+        "slug": "coder-legacy",
+        "tool_mode": null,
+        "supported_reasoning_levels": ["low", "medium", "high"],
+        "priority": 3,
+        "context_window": 50000
+      }
+    ],
+    "fetched_at": "2026-01-01T00:00:00Z",
+    "client_version": "1.0.0"
+  },
+  "warnings": []
+}

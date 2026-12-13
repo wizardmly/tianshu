@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.index/
+*.tmp
+.DS_Store
+
+# Local routing and private memory
+routing/catalog.json
+routing/bindings.json
+memory/episodes/**/*.md
+!memory/episodes/.gitkeep
