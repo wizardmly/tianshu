@@ -59,3 +59,23 @@ python -B adapters/orca/export_episode.py --from-list ../items.json --root "~/.a
 项目优先取显式参数，再看项目标记、标题前缀和工作区。路径只取 `workspaces`、`repos` 或 `projects` 后的第一级目录。无法安全推断时归入 `_general`，显式指定非法项目名会拒绝导出。
 
 数字时间戳按 UTC 记日。默认跳过已有文件，`--force` 仅用于明确授权的同路径重导。决定反转请另立新条。批量按条处理，拒绝项返回非零并标明序号。摘要及首审线索可能截短，完整结论请回查原条目和冻结 SHA。
+
+### 可选 · 按需整理 Codex 侧栏
+
+在仓库根目录先运行第一行预览，核对后运行第二行。工具只读本地状态库，通过官方 `codex app-server` RPC 将未归档的 Orca 会话移入可折叠的 `Orca Workers` 分区，补齐标题并保留自定义名称。找不到数据库或结构不兼容时会报错退出。
+
+macOS / Linux
+
+```sh
+python3 -B adapters/orca/tidy_codex_threads.py --dry-run
+python3 -B adapters/orca/tidy_codex_threads.py
+```
+
+Windows PowerShell
+
+```powershell
+py -3 -B adapters/orca/tidy_codex_threads.py --dry-run
+py -3 -B adapters/orca/tidy_codex_threads.py
+```
+
+无需后台常驻或开机自启。已打开的 Codex Desktop 窗口可能需要重启才能刷新侧栏缓存。
