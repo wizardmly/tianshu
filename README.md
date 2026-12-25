@@ -37,6 +37,8 @@ python -B routing/probe_models.py --write-catalog routing/catalog.json
 
 ```sh
 python -B core/recall.py list --prefer-project demo --query "断网 缓存"
+# 子聊天只召回当前 context_scope 的胶囊
+AGENT_CORE_CONTEXT_ROLE=child python -B core/recall.py list --query "断网 缓存"
 python -B core/recall.py check
 python -B -m unittest discover -s tests -v
 ```

@@ -47,6 +47,36 @@
 
 盲审发现问题时，附上触发场景与精确的 `file:line`。
 
+### 需求边界门禁
+
+共享文件系统会让多个任务的分支、摘要和构建日志同时可见。主聊天仍可召回其他会话，用于查找线索和复用经验。主控子聊天默认使用自己的 `context_scope`，其他会话的标题、摘要和消息只属于未验证目录线索，不能自动注入当前任务，也不能直接成为当前需求的证据。
+
+任何构建、依赖或验收结论写入报告前，先固定当前需求的边界表，至少包含需求 ID、隔离工作区、仓库路径、分支和 HEAD。只允许引用边界表中的仓库和提交，不能根据聊天摘要或相邻会话中的分支名推断归属。
+
+子聊天若要跨 scope 读取，除显式授权外还要让召回命令核验同一份边界表。核心命令示例：
+
+```bash
+python3 -B ~/.agent-core/core/recall.py list --role child --scope '<other-context-scope>' \
+  --allow-cross-scope --requirement '<REQ-ID>' \
+  --workspace '<isolated-workspace>' --repo '<repo-inside-workspace>' \
+  --expected-branch '<branch>' --expected-commit '<full-HEAD>'
+```
+
+缺少任一字段时拒绝跨 scope。`show` 和 `check` 也遵循同一门禁。主聊天默认全局召回，不需要为正常历史检索提供边界回执。
+
+边界回执也可单独执行：
+
+```bash
+python3 -B ~/.agent-core/core/context_guard.py \
+  --requirement '<REQ-ID>' \
+  --workspace '<isolated-workspace>' \
+  --repo '<repo-inside-workspace>' \
+  --expected-branch '<branch>' \
+  --expected-commit '<full-HEAD>'
+```
+
+命令失败时，停止归因并报告边界冲突。Apex 或其他远端构建只有在其日志同时回读了同一分支和提交后，才能归入该需求。构建成功、组件集成数量或产物名称本身不能替代 source-ref 证据。Hosted pub package、Maven/AAR 和 Git 子模块分别记录坐标与来源，不能因为未出现在“组件集成”列表就判定未引入。
+
 用 `python -B routing/probe_models.py --json` 预览能力变化。结合能力、成本和使用偏好说明新旧映射差异，获批后更新绑定。
 
 重要交付记下实际取舍、首审独有缺陷和对应 SHA。`closeNote` 可以用自然语言，也可以留空，历史分隔格式仍可读。回溯时从索引进入原文，核对替代关系和版本，缺少证据就标明缺口。

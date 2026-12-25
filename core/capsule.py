@@ -156,14 +156,26 @@ def parse_capsule(path):
     first = next((line.lstrip("# ").strip() for line in body.splitlines() if line.strip()), "")
     date = re.match(r"\d{4}-\d\d-\d\d", path.stem)
     defaults = {"id": path.stem, "project": path.parent.name, "date": date[0] if date else "",
-                "summary": first[:180] or path.stem, "status": "", "commit_sha": ""}
+                "summary": first[:180] or path.stem, "status": "", "commit_sha": "",
+                "context_scope": "", "session_scope": ""}
     for key, default in defaults.items():
         if not isinstance(meta.get(key), str) or not meta[key].strip():
             meta[key] = default
     for key in ("supersedes", "anchors", "artifacts"):
         values = meta.get(key, [])
         meta[key] = [str(v) for v in (values if isinstance(values, list) else [values]) if v]
+    # ``session_scope`` was the first on-disk spelling.  Keep reading it while
+    # making ``context_scope`` the canonical field for new adapters.
+    scope = meta.get("context_scope") or meta.get("session_scope") or ""
+    meta["context_scope"] = scope
+    meta["session_scope"] = scope
     return {**meta, "body": body.strip(), "text": text, "path": path, "superseded_by": []}
+
+
+def episode_scope(record):
+    """Return an episode's canonical context scope, if it has one."""
+
+    return record.get("context_scope") or record.get("session_scope") or ""
 
 
 def load_episodes(episodes_dir, *, errors=None):

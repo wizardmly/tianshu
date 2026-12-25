@@ -8,10 +8,16 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
-from core.capsule import check_secrets, load_episodes, supersedes_cycles
+from core.capsule import check_secrets, episode_scope, load_episodes, supersedes_cycles
+from core.context_guard import BoundaryError, authorize_cross_scope
+from core.session_scope import context_role, current_scope
 
 
 FIELDS = "id date project status superseded_by commit_sha summary anchors".split()
+
+
+class RecallAccessError(ValueError):
+    """The requested recall is outside the active context boundary."""
 
 
 def query_terms(query):
@@ -41,6 +47,59 @@ def format_row(row):
     return " | ".join(fields)
 
 
+def resolve_access(args, *, environ=None):
+    """Resolve the scope visible to a recall command.
+
+    Main chats retain global recall.  Child chats are forced to their current
+    scope unless an explicit cross-scope authorization is accompanied by a
+    fresh requirement boundary receipt.
+    """
+
+    host_role = context_role(environ)
+    # A host-declared child boundary cannot be widened by a command-line role
+    # flag.  The explicit flag remains useful in isolated tests and adapters
+    # where the host has no role marker.
+    role = "child" if host_role == "child" else (getattr(args, "role", None) or host_role)
+    requested = getattr(args, "scope", None)
+    active = current_scope(environ)
+    if role == "main":
+        if requested in (None, "all", "global", "*"):
+            return None, None
+        if requested == "current":
+            if not active:
+                raise RecallAccessError("--scope current requires an Orca or Codex context scope")
+            return active, None
+        return requested, None
+
+    if role != "child":
+        raise RecallAccessError("context role must be main or child")
+    if not active:
+        raise RecallAccessError("child recall requires an active context_scope")
+    if requested in (None, "current"):
+        return active, None
+    if requested == active:
+        return active, None
+    if not getattr(args, "allow_cross_scope", False):
+        raise RecallAccessError(
+            "cross-scope recall requires --allow-cross-scope and a verified requirement boundary"
+        )
+    missing = [name for name in ("requirement", "workspace", "repo", "expected_branch", "expected_commit")
+               if not getattr(args, name, None)]
+    if missing:
+        raise RecallAccessError("cross-scope authorization missing: " + ", ".join(missing))
+    try:
+        receipt = authorize_cross_scope(
+            requirement=args.requirement,
+            workspace=args.workspace,
+            repo=args.repo,
+            expected_branch=args.expected_branch,
+            expected_commit=args.expected_commit,
+        )
+    except BoundaryError as exc:
+        raise RecallAccessError(f"cross-scope boundary rejected: {exc}") from exc
+    return None if requested in ("all", "global", "*") else requested, receipt
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=lambda value: Path(value).expanduser(), default=ROOT)
@@ -48,19 +107,45 @@ def main(argv=None):
     parser.add_argument("id", nargs="?")
     parser.add_argument("--project")
     parser.add_argument("--prefer-project")
+    parser.add_argument("--scope", "--context-scope", dest="scope",
+                        help="memory scope, 'current', or 'all'")
+    parser.add_argument("--role", "--context-role", choices=("main", "child"),
+                        help="host context role; child defaults to current scope")
+    parser.add_argument("--allow-cross-scope", "--authorize-cross-scope", "--cross-scope",
+                        "--authorize", dest="allow_cross_scope",
+                        action="store_true", help="authorize a child to read another scope")
+    parser.add_argument("--requirement", "--requirement-id")
+    parser.add_argument("--workspace")
+    parser.add_argument("--repo", "--repository", dest="repo")
+    parser.add_argument("--expected-branch")
+    parser.add_argument("--expected-commit", "--expected-head", dest="expected_commit")
     parser.add_argument("--query", default="")
     parser.add_argument("--limit", type=int, default=50)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     if (args.action == "show") != bool(args.id) or args.limit < 1:
         parser.error("show requires one id, list/check take none, limit must be positive")
+    try:
+        selected_scope, receipt = resolve_access(args)
+    except RecallAccessError as exc:
+        parser.error(str(exc))
 
     directory = args.root / "memory" / "episodes"
     if not directory.is_dir():
         parser.error("missing memory/episodes")
     errors = []
     episodes, dangling = load_episodes(directory, errors=errors)
+    if selected_scope is not None:
+        episodes = [r for r in episodes if episode_scope(r) == selected_scope]
+        visible_ids = {r["id"] for r in episodes}
+        for record in episodes:
+            record["superseded_by"] = [item for item in record["superseded_by"]
+                                        if item in visible_ids]
+        dangling = [link for link in dangling
+                     if any(r["id"] == link["id"] for r in episodes)]
     links = {"dangling_supersedes": dangling}
+    if receipt:
+        links["authorization"] = receipt
     if args.action == "check" or (args.action == "list" and args.json):
         links["supersedes_cycles"] = supersedes_cycles(episodes)
     if args.action == "check":

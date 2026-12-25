@@ -43,8 +43,8 @@ python -B adapters/orca/export_episode.py --item 42 --project demo
 **隔月召回**时先搜记得的词，再把第一列的 ID 填进第二条命令，读原文并核对替代关系。`--prefer-project` 只在同分时优先当前项目，其他项目也能搜到。
 
 ```sh
-python -B core/recall.py --query "断网 缓存 时区" --prefer-project demo
-python -B core/recall.py show <id>
+python -B adapters/orca/recall.py --query "断网 缓存 时区" --prefer-project demo
+python -B adapters/orca/recall.py show <id>
 ```
 
 ### 已有 JSON 时直接导入

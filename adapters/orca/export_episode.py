@@ -14,6 +14,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
 from core.capsule import (PRIVATE_LOCATION, SecretDetectedError, check_secrets,
                           redact_locations, write_capsule)
+from core.session_scope import current_scope
 
 
 def read_items(args):
@@ -190,6 +191,9 @@ def export(item, args):
     meta = {"id": episode_id, "date": date, "project": project, "status": status,
             "bot": bot, "number": number, "created_at": created, "closed_at": closed,
             "commit_sha": sha, "summary": summary, "anchors": anchors}
+    scope = current_scope()
+    if scope:
+        meta["context_scope"] = scope
     lines = [f"# {clean(title)}", "", "## 交付与边界",
              "结单记录：" + (clean(note, 700) if note else "未记录，以下线索不代表已完成。")]
     if len(note) > 700:
