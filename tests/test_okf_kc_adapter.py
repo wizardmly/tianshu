@@ -69,6 +69,14 @@ class AdapterTests(unittest.TestCase):
             find.assert_called_once_with("scripts.vault_query")
             self.assertEqual(self.run.call_args.args[0][:4], [sys.executable, "-B", "-m", "scripts.vault_query"])
 
+    def test_nullable_query_fields_do_not_disable_wiki(self):
+        row = {"id": "one", "title": "缓存", "score": 1, "graph_boost": None}
+        self.run.return_value = response({"results": [row], "epistemic_alerts": None})
+        result = self.adapter.query(self.vault, "缓存")
+        self.assertTrue(result.available)
+        self.assertEqual(result.results[0].graph_boost, 0.0)
+        self.assertEqual(result.epistemic_alerts, ())
+
     def test_absent(self):
         with (patch.object(shutil, "which", return_value=None),
               patch.object(engine.util, "find_spec", side_effect=ModuleNotFoundError),
@@ -103,6 +111,15 @@ class AdapterTests(unittest.TestCase):
         self.assertIn("orphan_notes: 1", lint.issues)
         self.run.return_value = response({"healthy": False, "issues": ["broken"]}, 1)
         self.assertEqual(self.adapter.lint(self.vault).issues, ("broken",))
+
+    def test_strict_nonzero_without_verdict_fails_closed(self):
+        self.run.return_value = response({"is_healthy": True}, 1)
+        lint = self.adapter.lint(self.vault, strict=True)
+        self.assertTrue(lint.healthy)
+        self.assertIs(lint.strict_passed, False)
+        self.assertIsNone(self.adapter.lint(self.vault).strict_passed)
+        self.run.return_value = response({"is_healthy": True}, 0)
+        self.assertIsNone(self.adapter.lint(self.vault, strict=True).strict_passed)
 
     def test_cli_failures(self):
         with TemporaryDirectory() as temp, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):

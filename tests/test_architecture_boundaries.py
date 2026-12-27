@@ -16,12 +16,23 @@ ALLOWED = {
 
 
 def violations(source, package, layer):
-    for node in ast.walk(ast.parse(source)):
+    tree = ast.parse(source)
+    dynamic = {"__import__", "import_module", "run_module", "spec_from_file_location"}
+    aliases = {item.asname for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+               for item in node.names if item.name in dynamic and item.asname}
+    for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             names = [item.name for item in node.names]
         elif isinstance(node, ast.ImportFrom):
             base = resolve_name("." * node.level + (node.module or ""), package)
             names = [base + "." + item.name for item in node.names]
+        elif isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Name) and func.id in dynamic | aliases:
+                yield node.lineno, func.id
+            elif isinstance(func, ast.Attribute) and func.attr in dynamic:
+                yield node.lineno, func.attr
+            continue
         else:
             continue
         for name in names:
@@ -53,3 +64,15 @@ class ArchitectureTests(unittest.TestCase):
         ):
             with self.subTest(source=source):
                 self.assertEqual(len(list(violations(source, layer, layer))), 1)
+
+    def test_dynamic_imports_and_discovery(self):
+        for source in (
+            "__import__('adapters.orca')",
+            "importlib.import_module(target)",
+            "from importlib import import_module as load\nload(target)",
+            "runpy.run_module('routing')",
+            "util.spec_from_file_location(name, path)",
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(len(list(violations(source, "core", "core"))), 1)
+        self.assertEqual(list(violations("util.find_spec(name)", "core", "core")), [])

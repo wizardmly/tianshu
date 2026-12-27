@@ -1,5 +1,6 @@
 from argparse import Namespace
 from dataclasses import asdict
+import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -75,7 +76,9 @@ class MemoryTests(unittest.TestCase):
             with self.assertRaises(SecretDetectedError) as exc:
                 mirror(content)
             self.assertNotIn(content, str(exc.exception))
-        for project, filename in (("..", "a.md"), ("demo", "../a.md"), ("demo", r"..\a.md")):
+        for project, filename in (("..", "a.md"), ("demo", "../a.md"), ("demo", r"..\a.md"),
+                                  ("demo/../archive", "a.md"), ("demo/invalid?", "a.md"),
+                                  ("demo/home" + "/" + uuid4().hex, "a.md")):
             with self.assertRaises(ValueError):
                 mirror_episode_to_vault(project, filename, "one", self.vault)
 
@@ -95,6 +98,17 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(status["wiki_notes_total"], 1)
         self.assertEqual(status["uncompiled_episodes"], ["fourth", "zeta"])
 
+    def test_status_does_not_read_external_references_or_capsules(self):
+        self.wiki.mkdir(parents=True)
+        reference = self.wiki / "external.md"
+        reference.write_text("uncompiled", encoding="utf-8")
+        external = self.raw / "external.md"
+        write_capsule(external, {"id": "hidden"}, "body")
+        write_capsule(self.raw / "uncompiled.md", {"id": "uncompiled"}, "body")
+        resolve = Path.resolve
+        with patch.object(Path, "resolve", lambda p: self.root if p in (external, reference) else resolve(p)):
+            self.assertEqual(self.service.status()["uncompiled_episodes"], ["uncompiled"])
+
     def test_sync_preserves_nested_paths_and_skips_until_forced(self):
         source = self.episode("a", "demo/sub")
         target = self.raw / "demo/sub/a.md"
@@ -112,6 +126,20 @@ class MemoryTests(unittest.TestCase):
             self.episode(key).write_text(prefix + uuid4().hex, encoding="utf-8")
         self.assertEqual(len(self.service.sync_raw()["rejected"]), 2)
         self.assertFalse(self.vault.exists())
+
+    def test_sync_strips_bom_and_applies_vault_terms_only_on_copy(self):
+        private = uuid4().hex
+        self.episode("one").write_text("缓存", encoding="utf-8-sig")
+        self.episode("two").write_text(private, encoding="utf-8")
+        self.episode("three", project=private)
+        with patch.dict(os.environ, AGENT_CORE_PRIVATE_TERMS="unused,\n; " + private.upper()):
+            self.assertTrue(self.service.check()["ok"])
+            report = self.service.sync_raw()
+            self.assertEqual(report["copied"], ["demo/one.md"])
+            self.assertCountEqual(report["rejected"], ["demo/two.md", "[redacted]"])
+            self.assertNotIn(private, str(report))
+            self.assertEqual((self.raw / "demo/one.md").read_text(encoding="utf-8"), "缓存")
+            self.assertTrue(self.service.check()["ok"])
 
     def test_sync_and_mirror_reject_resolved_path_escape(self):
         self.episode("one")
@@ -148,12 +176,44 @@ class MemoryTests(unittest.TestCase):
         with self.assertRaises(RecallAccessError):
             self.service.query("缓存", access_args=Namespace(role="main", scope="all"), environ=CHILD)
         self.assertFalse(self.engine.calls)
-        result = self.service.query("缓存", access_args=Namespace(role="main"), include_raw=True, environ=CHILD)
-        self.assertEqual([row["id"] for row in result["episodes"]], ["one"])
-        self.assertEqual(result["episodes"][0]["superseded_by"], [])
-        self.assertEqual(result["dangling_supersedes"], [{"id": "one", "supersedes": "missing"}])
+        for args, env in ((Namespace(role="main"), CHILD), (Namespace(role="main", scope="local"), {})):
+            result = self.service.query("缓存", access_args=args, environ=env)
+            self.assertEqual(result["wiki_results"], [])
+            self.assertEqual(result["epistemic_alerts"], [])
+            self.assertEqual(self.engine.calls, [])
+            self.assertEqual([row["id"] for row in result["episodes"]], ["one"])
+            self.assertEqual(result["episodes"][0]["superseded_by"], [])
+            self.assertEqual(result["dangling_supersedes"], [{"id": "one", "supersedes": "missing"}])
+
+    def test_query_keeps_good_episodes_and_reports_redacted_errors(self):
+        self.episode("good")
+        self.episode("good", project="other")
+        name = "DESKTOP-" + uuid4().hex[:8]
+        bad = self.episodes / (name + ".md")
+        bad.write_bytes(b"\xff")
+        outside = self.episode("outside")
+        resolve = Path.resolve
+        with patch.object(Path, "resolve", lambda p: self.root if p == outside else resolve(p)):
+            for env in ({}, CHILD):
+                result = self.service.query("缓存", access_args=Namespace(), environ=env)
+                self.assertEqual([row["id"] for row in result["episodes"]], ["good"])
+                self.assertEqual(len(result["episode_errors"]), 3)
+                self.assertNotIn(name, str(result))
+                if env:
+                    self.assertNotIn("outside", str(result))
+
+    def test_project_filter_preserves_cross_project_supersession_and_zero_score_order(self):
+        self.episode("2026-01-01-old")
+        self.episode("2026-01-02-new", project="other", supersedes=["2026-01-01-old", "missing"])
+        result = self.service.query("缓存", access_args=Namespace(), project="demo", environ=CHILD)
+        self.assertEqual(len(result["episodes"]), 1)
+        self.assertEqual(result["episodes"][0]["superseded_by"], ["2026-01-02-new"])
+        self.assertEqual(result["dangling_supersedes"], [{"id": "2026-01-02-new", "supersedes": "missing"}])
+        result = self.service.query("absent", access_args=Namespace(), prefer_project="demo", environ={})
+        self.assertEqual(result["episodes"][0]["project"], "other")
 
     def test_verified_cross_scope(self):
+        self.wiki.mkdir(parents=True)
         repo = self.root / "workspace" / "repo"
         repo.mkdir(parents=True)
 
@@ -171,6 +231,13 @@ class MemoryTests(unittest.TestCase):
         result = self.service.query("缓存", access_args=args, environ=CHILD)
         self.assertEqual(result["authorization"]["kind"], "cross-scope")
         self.assertEqual([row["id"] for row in result["episodes"]], ["two"])
+        self.assertEqual(self.engine.calls, [])
+        args.scope = "all"
+        result = self.service.query("缓存", access_args=args, environ=CHILD)
+        self.assertEqual(result["authorization"]["kind"], "cross-scope")
+        self.assertEqual(result["wiki_results"], [asdict(self.engine.hit)])
+        self.assertEqual(result["epistemic_alerts"], [asdict(self.engine.alert)])
+        self.assertEqual(self.engine.calls, [(self.vault, "缓存", 10, 1)])
 
     def test_no_engine_uses_raw_only_when_local_empty(self):
         service = MemoryService(self.root, self.vault)
@@ -215,3 +282,19 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(len(result["episode_errors"]), 1)
         self.assertEqual(result["supersedes_cycles"], [["a", "b", "a"]])
         self.assertEqual(result["dangling_supersedes"], [{"id": "missing", "supersedes": "unknown"}])
+
+    def test_check_scans_unsynced_episodes_and_arbitrary_vault_directories(self):
+        credential = "sk-" + uuid4().hex
+        location = "/home" + "/" + uuid4().hex
+        self.episode("first").write_text(credential, encoding="utf-8")
+        self.episode("second").write_text(location, encoding="utf-8")
+        self.assertFalse(self.vault.exists())
+        result = self.service.check()
+        self.assertFalse(result["ok"])
+        self.assertEqual(len(result["security_errors"]), 2)
+        self.assertNotIn(credential, str(result))
+        self.assertNotIn(location, str(result))
+        nested = self.vault / "archive" / "more"
+        nested.mkdir(parents=True)
+        (nested / "page.md").write_text(credential, encoding="utf-8")
+        self.assertEqual(len(self.service.check()["security_errors"]), 3)

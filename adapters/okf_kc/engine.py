@@ -31,7 +31,7 @@ def _run(argv, *, allow_findings=False):
     payload = json.loads(result.stdout)
     if not isinstance(payload, dict):
         raise ValueError("expected JSON object")
-    return payload
+    return payload, result.returncode
 
 
 _FAILURES = (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError)
@@ -41,7 +41,7 @@ def _hit(row):
     return KnowledgeHit(
         id=row["id"], title=row["title"], score=float(row["score"]), excerpt=row.get("excerpt") or "",
         path=row.get("rel_path") or row.get("path") or "", status=row.get("status") or "",
-        graph_boost=float(row.get("graph_boost", 0)), via_edges=tuple(row.get("via_edges") or ()),
+        graph_boost=float(row.get("graph_boost") or 0), via_edges=tuple(row.get("via_edges") or ()),
         untrusted=bool(row.get("untrusted")),
     )
 
@@ -57,7 +57,7 @@ class OkfKcEngine:
         upstream = None
         if check_upstream and lint:
             try:
-                upstream = _run([*lint, "--check-okf-upstream", "--json"], allow_findings=True)
+                upstream, _ = _run([*lint, "--check-okf-upstream", "--json"], allow_findings=True)
             except _FAILURES as exc:
                 upstream = {"error": type(exc).__name__}
         return EngineStatus("okf_kc", all(commands.values()), version, commands, upstream)
@@ -72,10 +72,10 @@ class OkfKcEngine:
         if query_text.startswith("-"):
             argv.append("--")  # Keep user input positional even when it resembles a flag.
         try:
-            data = _run([*argv, query_text])
+            data, _ = _run([*argv, query_text])
             hits = tuple(_hit(row) for row in data["results"])
             alerts = tuple(EpistemicAlert(a["type"], a["source"], a["related"], a.get("related_status", ""))
-                           for a in data.get("epistemic_alerts", []))
+                           for a in data.get("epistemic_alerts") or ())
             return KnowledgeQueryResult(True, query_text, hits, alerts)
         except _FAILURES as exc:
             return KnowledgeQueryResult(False, query_text, error=f"vault-query: {type(exc).__name__}")
@@ -88,7 +88,7 @@ class OkfKcEngine:
         if strict:
             argv.append("--strict")
         try:
-            data = _run(argv, allow_findings=True)
+            data, returncode = _run(argv, allow_findings=True)
             healthy = data.get("is_healthy", data.get("healthy"))
             if not isinstance(healthy, bool):
                 return LintResult(True, False, raw=data, error="missing lint health")
@@ -96,6 +96,9 @@ class OkfKcEngine:
             if issues is None:
                 issues = [f"{key}: {len(items)}" for key, items in data.items()
                           if isinstance(items, list) and items]
-            return LintResult(True, healthy, data.get("strict_passed"), tuple(map(str, issues)), data)
+            passed = data.get("strict_passed")
+            if strict and passed is None and returncode != 0:
+                passed = False
+            return LintResult(True, healthy, passed, tuple(map(str, issues)), data)
         except _FAILURES as exc:
             return LintResult(True, False, error=f"vault-lint: {type(exc).__name__}")

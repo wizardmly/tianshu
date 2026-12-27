@@ -12,8 +12,8 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
-from core.capsule import (PRIVATE_LOCATION, SecretDetectedError, check_secrets,
-                          redact_locations, serialize_capsule, write_capsule)
+from core.capsule import (PRIVATE_LOCATION, SecretDetectedError, atomic_write, check_secrets,
+                          redact_locations, serialize_capsule)
 from core.memory_service import mirror_episode_to_vault
 from core.session_scope import current_scope
 
@@ -157,6 +157,7 @@ def export(item, args):
     if not valid_project(project):
         raise ValueError("invalid project")
     bot = redact_locations(bot)
+    status = redact_locations(status)
     created, closed = day(item.get("createdAt")), day(item.get("closedAt"))
     date = closed or created
     if not date:
@@ -211,18 +212,24 @@ def export(item, args):
     lines.extend(["", "## 首审与踩坑"])
     lines.extend("- " + clue for clue in clues or ["未提取到明确线索。"])
     lines.extend(["", "## 召回词", " · ".join(anchors)])
+    relative = path.relative_to(args.root).as_posix()
     if path.exists() and not args.force:
-        action = "skipped"
-    elif args.dry_run:
-        action = "dry-run"
-    else:
-        write_capsule(path, meta, "\n".join(lines), overwrite=args.force)
-        action = "written"
-    result = {"action": action, "path": path.relative_to(args.root).as_posix()}
-    if action == "written":
-        vault = args.vault or args.root / "memory" / "vault"
-        mirrored = mirror_episode_to_vault(project, path.name, serialize_capsule(meta, "\n".join(lines)),
-                                           vault, overwrite=args.force)
+        return {"action": "skipped", "path": relative}
+    if args.dry_run:
+        return {"action": "dry-run", "path": relative}
+
+    body = "\n".join(lines)
+    serialized = serialize_capsule(meta, body)
+    if check_secrets(serialized):
+        raise SecretDetectedError("secret detected")
+    vault = args.vault or args.root / "memory" / "vault"
+    parent = path.relative_to(directory).parent
+    # Validate the destination and exact bytes before committing the local episode.
+    preview = mirror_episode_to_vault(parent, path.name, serialized, vault, overwrite=args.force, dry_run=True)
+    atomic_write(path, serialized, overwrite=args.force)
+    result = {"action": "written", "path": relative}
+    if preview is not None:
+        mirrored = mirror_episode_to_vault(parent, path.name, serialized, vault, overwrite=args.force)
         if mirrored is not None:
             result.update(vault_raw_path=mirrored["path"], vault_raw_action=mirrored["action"])
     return result
@@ -241,7 +248,8 @@ def main(argv=None):
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    errors = (OSError, ValueError, TypeError, AttributeError, KeyError, OverflowError, subprocess.SubprocessError)
+    errors = (OSError, ValueError, TypeError, AttributeError, KeyError, OverflowError, RuntimeError,
+              subprocess.SubprocessError)
     results = []
     try:
         items = read_items(args)

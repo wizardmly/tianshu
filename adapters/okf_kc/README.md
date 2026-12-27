@@ -5,7 +5,7 @@
 ## Clean Architecture 依赖方向
 
 - `core/` 只依赖标准库和自身模块。`ports.py` 定义端口，`memory_service.py` 协调记忆访问，`capsule.py` 和 `recall.py` 处理胶囊与检索，`session_scope.py` 和 `context_guard.py` 约束会话边界。端口刻意不向上游透传原始胶囊读取参数。
-- `adapters/okf_kc/` 只依赖标准库、`core/ports.py` 和 `core/memory_service.py`。上游引擎独立安装，无需 Fork 或复制源码。
+- `adapters/okf_kc/` 只依赖标准库和 `core/`。上游引擎独立安装，无需 Fork 或复制源码。
 - `adapters/orca/` 是宿主适配器，仓内只依赖 `core/`，不与 `adapters/okf_kc/` 交叉导入。
 - `routing/` 独立负责路由，不导入 `adapters/`、`core/memory_service.py` 或 `core/recall.py`。
 
@@ -48,8 +48,9 @@ python -B adapters/okf_kc/cli.py check --json
 ```
 
 - `status` 加 `--check-upstream` 可查看上游状态。
-- `sync-raw` 将胶囊同步到 `raw/episodes/`，支持预演 `--dry-run` 和强制同步 `--force`。
+- `sync-raw` 将胶囊同步到 `raw/episodes/`，支持预演 `--dry-run` 和强制同步 `--force`。若配置了 `AGENT_CORE_PRIVATE_TERMS`，文件名、相对路径或内容含私词的胶囊会被拒绝同步。
 - `query` 可加 `--include-raw` 纳入原始证据。`--project` 限定项目，`--prefer-project` 仅优先指定项目。
+- 受限子会话和指定单个 scope 的查询会跳过全局 `wiki/`，只检索该 scope 的胶囊。主会话默认可查全局知识页。子会话只有在显式请求全局范围（如 `--scope all`）并通过跨会话授权校验后才能查询知识页。
 - 子会话使用 `--role child`。跨会话读取须先获得明确授权，再按[边界门禁](../../routing/policy.md)提供 `--scope`、`--allow-cross-scope`、`--requirement`、`--workspace`、`--repo`、`--expected-branch` 和 `--expected-commit`。
 - `check` 加 `--strict` 可执行严格检查。
 

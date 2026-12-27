@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from adapters.orca import export_episode as exporter
 from core.capsule import parse_capsule
+from core.memory_service import MemoryService
 
 
 class ExportTests(unittest.TestCase):
@@ -76,6 +77,28 @@ class ExportTests(unittest.TestCase):
             result = self.single("--vault", "~/custom")
         self.assertTrue((vault / result["vault_raw_path"]).is_file())
         self.assertFalse((self.root / "memory" / "vault").exists())
+
+    def test_mirror_preflight_rejects_before_local_write(self):
+        raw = self.root / "memory" / "vault" / "raw"
+        raw.mkdir(parents=True)
+        host = "DESKTOP-" + uuid4().hex[:8]
+        with patch.dict(os.environ, AGENT_CORE_CONTEXT_SCOPE=host):
+            result = self.single(code=1)
+        self.assertNotIn(host, str(result))
+        self.assertFalse((self.root / "memory" / "episodes").exists())
+        (raw / "episodes").write_text("blocked", encoding="utf-8")
+        self.single(code=1)
+        self.assertFalse((self.root / "memory" / "episodes").exists())
+
+    def test_mirror_redacts_status_and_serializes_once(self):
+        vault = self.root / "memory" / "vault"
+        (vault / "raw").mkdir(parents=True)
+        self.item["status"] = "/home" + "/" + uuid4().hex
+        with patch.object(exporter, "serialize_capsule", wraps=exporter.serialize_capsule) as serialize:
+            result = self.single()
+        serialize.assert_called_once()
+        self.assertEqual(parse_capsule(self.root / result["path"])["status"], "~")
+        self.assertEqual(parse_capsule(vault / result["vault_raw_path"])["status"], "~")
 
     def test_show_and_force(self):
         result = self.single()
@@ -156,6 +179,21 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(list(self.root.rglob("*.md")), [nested])
         self.assertEqual(parse_capsule(nested)["project"], "demo")
         self.single("--project", "other", code=1)
+
+    def test_nested_mirror_and_sync_share_one_destination(self):
+        path = self.root / self.single()["path"]
+        nested = path.parent / "history" / "older" / path.name
+        nested.parent.mkdir(parents=True)
+        path.rename(nested)
+        vault = self.root / "memory" / "vault"
+        (vault / "raw").mkdir(parents=True)
+        result = self.single("--force")
+        relative = nested.relative_to(self.root / "memory" / "episodes")
+        self.assertEqual(result["vault_raw_path"], "raw/episodes/" + relative.as_posix())
+        service = MemoryService(self.root, vault)
+        self.assertEqual(service.sync_raw()["skipped"], [relative.as_posix()])
+        self.assertEqual(list(vault.rglob("*.md")), [vault / result["vault_raw_path"]])
+        self.assertTrue(service.check()["ok"])
 
     def test_dry_run_and_explicit_project(self):
         result = self.single("--project", "manual", "--dry-run")
