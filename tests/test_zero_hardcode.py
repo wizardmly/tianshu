@@ -87,6 +87,7 @@ def runtime_file(path):
     return (
         path in LOCAL_DATA
         or path.startswith("memory/vault/")
+        or path.startswith(".backups/")
         or (path.startswith("memory/episodes/") and path.endswith(".md"))
     )
 
@@ -200,6 +201,9 @@ class HardcodeBoundary(unittest.TestCase):
             note = Path(directory) / "memory/vault/wiki/note.md"
             note.parent.mkdir(parents=True)
             note.write_text("local note", encoding="utf-8")
+            backup = Path(directory) / ".backups/task/config.json"
+            backup.parent.mkdir(parents=True)
+            backup.write_text("{}", encoding="utf-8")
             self.assertEqual(list(source_lines()), [("memory/episodes/.gitkeep", 1, "keep")])
 
     def test_optional_private_terms(self):

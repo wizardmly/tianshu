@@ -99,6 +99,7 @@ python -B adapters/okf_kc/cli.py check --strict --json
 - **常规档（Standard · L2）**：常规需求、接口联调或局部修复，隔离实现后安排轻量异构 Diff 审（可与异步 CI 并行），按风险补独立验收。
 - **高危档（L3 / Slot 4）**：并发、鉴权、资金、协议、核心重构或关键发版，先对齐方案边界（重大架构按需先做双方案对比，选定后仍单线实现），再按四类依赖（文件归属、接口契约、共享数据、独占运行资源）评估是否并行，最后完成完整异构盲审与独立验收。
 - **省重复与防空转**：同一冻结 SHA、干净工作区且环境一致时，可跨角色复用确定性测试证据（高危/并发/净环境/存疑仍重跑）；遇连续同错且无新证据或假设被推翻时，按弹性熔断暂停原路径并重评。
+- **自主检定与可回退底线**：路径与封顶内路由默认由 Agent 自主检定并按影响面三档决策（低/适中直接执行、中等可逆抛出默认推荐不干涉即继续、高影响/不可逆暂停等拍板）；涉及未受 Git 跟踪资产的破坏性改造前须先留仓外备份，仅在人类最终验收确认后清理。
 
 ### 第 3 步 · 交付收口沉淀不可变胶囊
 
@@ -216,7 +217,7 @@ core/              （ports.py / memory_service.py / capsule.py / recall.py /
 
 ## 隐私与安全
 
-`.gitignore` 默认排除本机的 `routing/catalog.json`、`routing/bindings.json`、`memory/episodes/**/*.md` 和整个 `memory/vault/`（含本地编译知识库与同步的原始胶囊）。快照可能含模型目录和代理端口，胶囊与知识页可能含项目细节，请勿强制提交这些文件；原始任务导出与凭据也应留在仓库外。
+`.gitignore` 默认排除本机的 `routing/catalog.json`、`routing/bindings.json`、`memory/episodes/**/*.md`、整个 `memory/vault/`（含本地编译知识库与同步的原始胶囊）以及 `.backups/`。快照可能含模型目录和代理端口，胶囊与知识页可能含项目细节，请勿强制提交这些文件；原始任务导出与凭据也应留在仓库外。
 
 跨机同步时，可用独立私有仓库管理记忆目录。共享前运行 `python -B core/recall.py check`（启用 Vault 时运行 `python -B adapters/okf_kc/cli.py check --strict --json`）并人工复核内容与权限。可在本机设置逗号分隔的 `AGENT_CORE_PRIVATE_TERMS`，让单测和同步/体检流程额外检查敏感词。
 
