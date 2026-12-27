@@ -103,7 +103,7 @@
 
 ### 棘轮沉淀
 
-记忆胶囊用于留存决策、否定项与踩坑背景。对同时满足**真实发生过或风险明确、检测稳定可复现、检测成本明显低于再次排查、不易产生大量误报**的工程教训，优先固化为自动检查或回归测试，让同类错误后续自动拦截；普通一次性问题留在记忆胶囊即可，避免常驻规则无限膨胀。
+`memory/vault/raw/episodes/` 中的记忆胶囊用于留存决策、否定项与踩坑背景。对同时满足**真实发生过或风险明确、检测稳定可复现、检测成本明显低于再次排查、不易产生大量误报**的工程教训，优先固化为自动检查或回归测试，让同类错误后续自动拦截；普通一次性问题留在记忆胶囊即可，避免常驻规则无限膨胀。
 
 ### 需求边界门禁
 
@@ -114,13 +114,13 @@
 子聊天若要跨 scope 读取，除显式授权外还要让召回命令核验同一份边界表。核心命令示例：
 
 ```bash
-python3 -B ~/.agent-core/core/recall.py list --role child --scope '<other-context-scope>' \
+python -B ~/.agent-core/core/recall.py query '<线索>' --include-raw --role child --scope '<other-context-scope>' \
   --allow-cross-scope --requirement '<REQ-ID>' \
   --workspace '<isolated-workspace>' --repo '<repo-inside-workspace>' \
   --expected-branch '<branch>' --expected-commit '<full-HEAD>'
 ```
 
-缺少任一字段时拒绝跨 scope。`show` 和 `check` 也遵循同一门禁。主聊天默认全局召回，不需要为正常历史检索提供边界回执。
+召回时实时核验 Git 分支与 HEAD，缺少任一字段或核验不符时拒绝跨 scope。`show` 和 `check` 也遵循同一门禁。主聊天默认全局召回，不需要为正常历史检索提供边界回执。
 
 边界回执也可单独执行：
 

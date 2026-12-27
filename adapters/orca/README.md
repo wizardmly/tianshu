@@ -2,11 +2,13 @@
 
 ## 第 1 步 · 挂载到现有 Bot
 
-把 [10 行轻地图](templates/bot-mount-map.md)粘到 `~/.orca/bots/<bot>/SOUL.md` 的 `## Never` 之前，保留 Bot 原有职责和限制。也可以直接发给它这句话。
+主 Bot 和项目 Bot 都可自由命名。把 `<bot>` 换成你的 Bot 名称，将 [10 行轻地图](templates/bot-mount-map.md)粘到 `~/.orca/bots/<bot>/SOUL.md` 的 `## Never` 之前，保留 Bot 原有职责和限制。也可以直接发给它这句话。
 
 > 读取 `~/.agent-core/adapters/orca/templates/bot-mount-map.md` 并挂载到你的 `SOUL.md`，保留原有的 `## Never`。
 
-只用导出与召回可以跳过路由。首次配置时，在 `~/.agent-core` 下只复制本机还没有的文件。
+在 `~/.agent-core` 下运行 `python -B core/recall.py init` 初始化共用的 `memory/vault/`。已有旧版记忆时先按[迁移指南](../../memory/README.md)在仓外备份并预演迁移。
+
+只用导出与召回可以跳过路由。首次配置路由时只复制本机还没有的文件。
 
 ```sh
 cp routing/catalog.example.json routing/catalog.json
@@ -18,7 +20,7 @@ cp routing/bindings.example.json routing/bindings.json
 ## 第 2 步 · 一份地图，多种分工
 
 - **玩法 A · 单 Bot 加临时支线**。主 Bot 按需派发 Worker，收回结果后由主 Bot 导出一次。
-- **玩法 B · 主 Bot 加项目 Bot**。主 Bot 协调，项目 Bot 各自结单。共用同一份 `routing/`，下次读取就能用到更新。`memory/episodes/` 按项目分区，所有 Bot 都能跨项目只读检索。
+- **玩法 B · 主 Bot 加项目 Bot**。主 Bot 协调，项目 Bot 各自结单。共用同一份 `routing/`，下次读取就能用到更新。原始事件在 `memory/vault/raw/episodes/` 下按项目分区。主会话可跨项目召回，子会话按 `context_scope` 隔离。
 
 玩法 B 可以在界面新建空白 Bot，发第 1 步那句话。也可以让主 Bot 在聊天里运行下面的 PowerShell 命令，把整份地图预填到创建卡片。替换名称和职责，核对卡片后点「Create bot」。
 
@@ -40,27 +42,29 @@ python -B adapters/orca/export_episode.py --item 42 --project demo --dry-run --j
 python -B adapters/orca/export_episode.py --item 42 --project demo
 ```
 
-目标 vault 默认为 `memory/vault/`，可用 `--vault` 指定。仅当目标 vault 下已存在 `raw/` 目录时，`export_episode.py` 才会在写入胶囊后自动将同一份已脱敏内容镜像到 `raw/episodes/`，保留项目和归档子目录。
+导出器以 OKF v0.3 格式直接写入 `memory/vault/raw/episodes/`，保留项目和归档子目录。自定义库可设置 `KC_VAULT_PATH` 或传 `--vault`，导出和召回选用同一库。用 `python -B core/recall.py status` 查看未编译事件，用 `python -B core/recall.py check --strict` 体检。
 
-**隔月召回**时先搜记得的词，再把第一列的 ID 填进第二条命令，读原文并核对替代关系。`--prefer-project` 只在同分时优先当前项目，其他项目也能搜到。
+**隔月召回**时先搜记得的词，再把命中的 ID 或路径填进第二条命令，读原文并核对替代关系。`--prefer-project` 只在同分时优先当前项目，其他项目也能搜到。
 
 ```sh
-python -B adapters/orca/recall.py --query "断网 缓存 时区" --prefer-project demo
-python -B adapters/orca/recall.py show <id>
+python -B adapters/orca/recall.py query "断网 缓存 时区" --prefer-project demo --include-raw
+python -B adapters/orca/recall.py show "<ID或路径>"
 ```
+
+Orca 召回入口为子会话自动注入 `--role child --scope current`。直接调用 `python -B core/recall.py query "缓存" --include-raw` 或 `show`、`check` 时，子会话须自行附上这两个参数。跨 scope 读取须有明确授权，并通过[实时 Git 边界核验](../../routing/policy.md)。
 
 ### 已有 JSON 时直接导入
 
-原始文件放在库外。条目详情的事件能补足首审线索，列表只处理所给页。按来源任选一条。
+原始文件放在库外。批量示例先预演，核对后去掉 `--dry-run` 写入。条目详情的事件能补足首审线索，列表只处理所给页。按来源任选一条。
 
 ```sh
 python -B adapters/orca/export_episode.py --from-file ../item.json --project demo
-python -B adapters/orca/export_episode.py --from-list ../items.json --root "~/.agent-core"
+python -B adapters/orca/export_episode.py --from-list ../items.json --dry-run --json
 ```
 
 项目优先取显式参数，再看项目标记、标题前缀和工作区。路径只取 `workspaces`、`repos` 或 `projects` 后的第一级目录。无法安全推断时归入 `_general`，显式指定非法项目名会拒绝导出。
 
-数字时间戳按 UTC 记日。默认跳过已有文件，`--force` 仅用于明确授权的同路径重导。决定反转请另立新条。批量按条处理，拒绝项返回非零并标明序号。摘要及首审线索可能截短，完整结论请回查原条目和冻结 SHA。
+数字时间戳按 UTC 记日。默认跳过已有文件，`--force` 仅用于已做仓外备份且明确授权的同路径重导。决定反转请另立新条。批量按条处理，拒绝项返回非零并标明序号。摘要及首审线索可能截短，完整结论请回查原条目和冻结 SHA。
 
 ### 可选 · 按需整理 Codex 侧栏
 

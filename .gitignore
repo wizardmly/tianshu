@@ -8,7 +8,6 @@ __pycache__/
 # Local routing and private memory
 routing/catalog.json
 routing/bindings.json
-memory/episodes/**/*.md
-!memory/episodes/.gitkeep
+memory/episodes/
 memory/vault/
 .backups/

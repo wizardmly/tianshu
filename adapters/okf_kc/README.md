@@ -1,30 +1,30 @@
-# OKF v0.3 与 Knowledge Compiler
+# 可选增强 · Google knowledge-compiler
 
-天枢保留原始胶囊，用本地 vault 编译可检索的知识页。未安装上游时，检索自动降级到天枢的纯标准库胶囊检索。
+天枢在 `core/` 原生内置 Google OKF v0.3 记忆引擎。只需 Python 3.11+ 标准库即可初始化、检索、查看和检查[完整知识库](../../memory/README.md)。`adapters/okf_kc/` 提供完全可选的零魔改桥接，供需要 PDF、PPTX、Word 提取、WebGL 图谱、官方插件或上游状态检查的用户选用。
+
+原始事件直接写入 `memory/vault/raw/episodes/`，知识页放在同一库的 `wiki/`。桥接与原生 CLI 共用 `memory/vault/`，更换位置时统一指定 `KC_VAULT_PATH` 或 `--vault`，并让上游工具指向同一目录。
 
 ## Clean Architecture 依赖方向
 
-- `core/` 只依赖标准库和自身模块。`ports.py` 定义端口，`memory_service.py` 协调记忆访问，`capsule.py` 和 `recall.py` 处理胶囊与检索，`session_scope.py` 和 `context_guard.py` 约束会话边界。端口刻意不向上游透传原始胶囊读取参数。
+- `core/` 只依赖标准库和自身模块。`ports.py` 定义端口，`memory_service.py` 协调记忆访问，`core/okf_format.py` 和 `core/okf_engine.py` 负责格式与引擎，`core/security.py` 执行安全检测，`recall.py` 提供 CLI，`session_scope.py` 和 `context_guard.py` 约束会话边界。子会话的范围和授权由核心核验。
 - `adapters/okf_kc/` 只依赖标准库和 `core/`。上游引擎独立安装，无需 Fork 或复制源码。
 - `adapters/orca/` 是宿主适配器，仓内只依赖 `core/`，不与 `adapters/okf_kc/` 交叉导入。
 - `routing/` 独立负责路由，不导入 `adapters/`、`core/memory_service.py` 或 `core/recall.py`。
 
 `tests/test_architecture_boundaries.py` 通过静态 AST 检查守住这些依赖边界。
 
-## 安装与初始化
+## 按需安装
 
-从 [GoogleCloudPlatform/knowledge-compiler](https://github.com/GoogleCloudPlatform/knowledge-compiler) 安装。上游核心只需 `pyyaml`，需要提取文档时可将包名换成 `knowledge-compiler[extract]`。以下示例假定仓库位于 `~/.agent-core`。
+首次建库在仓库根目录运行 `python -B core/recall.py init`，已有 Vault 直接复用。旧库先按[迁移指南](../../memory/README.md)做好仓外备份。以下两种增强可按需选择，详见 [Google 官方安装指南](https://github.com/GoogleCloudPlatform/knowledge-compiler)。
 
-```sh
-python -B -m pip install "knowledge-compiler @ git+https://github.com/GoogleCloudPlatform/knowledge-compiler.git"
-vault-init --target "$HOME/.agent-core/memory/vault" --json
-```
-
-可选安装 Antigravity 插件。保留 `hooks.json` 中所有自动 Hook 的默认设置 `enabled: false`，避免后台静默写盘。
-
-```sh
-agy plugin install https://github.com/GoogleCloudPlatform/knowledge-compiler
-```
+- 需要独立提取和图谱命令时，在独立 Python 环境中安装带提取功能的上游 CLI。安装后可用 `vault-extract --help` 和 `vault-graph --help` 查看参数。
+  ```sh
+  python -B -m pip install "knowledge-compiler[extract] @ git+https://github.com/GoogleCloudPlatform/knowledge-compiler.git"
+  ```
+- 需要 Antigravity 插件时，运行以下命令。检查 `hooks.json`，将自动 Hook 保持在 `enabled: false`，避免后台静默写盘。
+  ```sh
+  agy plugin install https://github.com/GoogleCloudPlatform/knowledge-compiler
+  ```
 
 ## 在 vault/purpose.md 中写入编译规则
 
@@ -38,24 +38,25 @@ agy plugin install https://github.com/GoogleCloudPlatform/knowledge-compiler
 
 ## 常用命令
 
-在仓库根目录运行。首次同步前可先加 `--dry-run` 核对写入范围。
+在仓库根目录运行。`init` 仅用于首次建库，已有库从 `status` 开始。
 
 ```sh
-python -B adapters/okf_kc/cli.py status --json
-python -B adapters/okf_kc/cli.py sync-raw --json
+python -B adapters/okf_kc/cli.py init
+python -B adapters/okf_kc/cli.py status --check-upstream --json
 python -B adapters/okf_kc/cli.py query "<线索>" --expand-hops 1 --json
-python -B adapters/okf_kc/cli.py check --json
+python -B adapters/okf_kc/cli.py show "<ID或路径>" --json
+python -B adapters/okf_kc/cli.py check --strict --json
 ```
 
 - `status` 加 `--check-upstream` 可查看上游状态。
-- `sync-raw` 将胶囊同步到 `raw/episodes/`，支持预演 `--dry-run` 和强制同步 `--force`。若配置了 `AGENT_CORE_PRIVATE_TERMS`，文件名、相对路径或内容含私词的胶囊会被拒绝同步。
+- `show` 用于核对原文、信任分级与替代关系。
 - `query` 可加 `--include-raw` 纳入原始证据。`--project` 限定项目，`--prefer-project` 仅优先指定项目。
-- 受限子会话和指定单个 scope 的查询会跳过全局 `wiki/`，只检索该 scope 的胶囊。主会话默认可查全局知识页。子会话只有在显式请求全局范围（如 `--scope all`）并通过跨会话授权校验后才能查询知识页。
-- 子会话使用 `--role child`。跨会话读取须先获得明确授权，再按[边界门禁](../../routing/policy.md)提供 `--scope`、`--allow-cross-scope`、`--requirement`、`--workspace`、`--repo`、`--expected-branch` 和 `--expected-commit`。
+- 主会话默认可查全局知识页。受限子会话和指定单个 scope 的查询须遵循范围限制，不能借助全局知识页读取其他范围的内容。
+- 子会话使用 `--role child --scope current`。跨会话读取须先获得明确授权，再按[边界门禁](../../routing/policy.md)提供 `--scope`、`--allow-cross-scope`、`--requirement`、`--workspace`、`--repo`、`--expected-branch` 和 `--expected-commit`。
 - `check` 加 `--strict` 可执行严格检查。
 
 ## 跟进上游更新
 
 1. 运行 `python -B adapters/okf_kc/cli.py status --check-upstream --json`，只读查看状态。
 2. 确认无冲突且所有自动 Hook 仍为 `enabled: false` 后，通过官方渠道升级包或插件。升级后复核 Hook 设置。
-3. 运行 `python -B -m unittest discover -s tests -v` 和 `python -B adapters/okf_kc/cli.py check --json`，验证依赖边界与本地知识库。
+3. 运行 `python -B -m unittest discover -s tests -v` 和 `python -B adapters/okf_kc/cli.py check --strict --json`，验证依赖边界与本地知识库。

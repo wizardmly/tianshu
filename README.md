@@ -4,13 +4,13 @@
 
 给你的 AI 编程助手配一套本地「长期记忆 + 协作习惯」，换工具不丢经验，多任务并行不串味。
 
-> **开箱即用，零第三方依赖**：核心只用 Python 3.11+ 标准库——无需数据库、无需后台常驻服务、**不需要额外安装任何第三方插件或知识库工具**。
+> **原生内置 Google OKF v0.3 记忆引擎**，只用 Python 3.11+ 标准库。零第三方依赖、零外部安装，开箱即用。原始事件与编译知识页都放在本地 `memory/vault/`，无需数据库或常驻服务。
 
 ### 它解决哪 3 个烦心事
 
 - **干完活就忘？** 每次重要收口留一张纯文本「记忆胶囊」，写清做了什么、**明确没做什么**和踩过的坑。隔几个月只记得两三个词也能翻回原话；决定推翻时追加新卡，不覆盖历史。
 - **换个 AI 工具就得重教一遍？** 协作规矩与模型路由表全存在本地 Markdown / JSON 里，Orca、Claude Code、Codex CLI、Antigravity 等共用同一份，不用每个工具重复配置。
-- **多任务并行怕串味、怕泄密？** 主会话可跨项目翻老账，子会话和临时 Worker 默认锁定在当前任务范围内；本机模型快照、私有记忆和回退备份默认全部被 `.gitignore` 拦在公网外。
+- **多任务并行怕串味、怕泄密？** 子会话按 `context_scope` 隔离，跨范围读取须经授权并实时核验 Git 边界。内置凭据与本机路径检测，还可用 `AGENT_CORE_PRIVATE_TERMS` 拦截私词。
 
 ---
 
@@ -51,20 +51,23 @@ cd ~/.agent-core
 
 ```text
 天枢在 ~/.agent-core，以下路径和命令都相对这个目录，按需取用。
-选执行者与协作路径时参考 routing/policy.md，查 routing/bindings.json 槽位，用 routing/catalog.json 核对能力。
-检索历史记忆运行 python -B core/recall.py list --query "<线索>"，再用 show <id> 核对原文、否定项和后续替代关系。
-大事收口时，有写权限就在 memory/episodes/<项目>/YYYY-MM-DD-<唯一ID>.md 新建纯文本胶囊。
-写下取舍、排除边界、踩坑、证据和检索词，去掉隐私和凭据，保留旧记录不覆写。
+选执行者时参考 routing/policy.md，已配置路由时查 routing/bindings.json 和 routing/catalog.json。
+先用 python -B core/recall.py query "<线索>" --include-raw 搜索，再用 show <id> 核对原文和替代关系。
+子会话查询和查看都要加 --role child --scope current，跨范围访问须先授权并核验 Git 边界。
+有写权限时按 memory/README.md 在 memory/vault/raw/episodes/ 追加脱敏事件，写清取舍、排除项和证据。
 ```
 
 ### 3. 跑一下自检，确认就绪
 
+以下步骤用于新库。已有旧版 `memory/episodes/` 的用户请先按[迁移指南](memory/README.md)在仓外备份，再预演 `migrate-legacy`。
+
 ```sh
+python -B core/recall.py init
 python -B core/recall.py check
-python -B -m unittest discover -s tests
+python -B -m unittest discover -s tests -v
 ```
 
-新库体检返回 `checked: 0` 且全量单测通过即已就绪。写第一条记忆胶囊可照 [记忆说明与范例](memory/README.md) 操作。
+初始化和体检成功、单测通过即可使用。
 
 ---
 
@@ -74,10 +77,10 @@ python -B -m unittest discover -s tests
 
 - **主会话**：记不清细节时，用几个模糊口语词查出候选，再读原文核对「当初为什么这么定、排除了什么、有没有被后续推翻」：
   ```sh
-  python -B core/recall.py list --prefer-project demo --query "断网 缓存"
-  python -B core/recall.py show <id>
+  python -B core/recall.py query "断网 缓存" --prefer-project demo --include-raw
+  python -B core/recall.py show "<id或路径>"
   ```
-- **子会话 / 并行 Worker**：自动限定在当前任务范围内（核心调用传 `--role child`，Orca 适配器自动注入），防止误读其他会话或分支的上下文。确需跨范围读取时，必须显式授权并校验目标 Git 分支与提交。
+- **子会话 / 并行 Worker**：自动限定在当前任务范围内（核心调用传 `--role child --scope current`，Orca 适配器自动注入），防止误读其他会话或分支的上下文。确需跨范围读取时，必须显式授权并校验目标 Git 分支与提交。
 
 ### 2. 干活中：按风险自动分流，不事事打扰你
 
@@ -94,11 +97,13 @@ python -B -m unittest discover -s tests
 
 收口时用自然语言记清 3 件事：做了什么（尤其是**明确保留、排除或未完成项**）、关键坑点与提交 SHA、以后可能会搜到的口语词。
 
-- **Orca 用户**：一行单向导出，导出器只读 Orca，不修改任何任务或配置：
+- **Orca 用户**：把示例中的 `42` 和 `demo` 换成条目号和项目名。导出器只读 Orca，直接写入 `memory/vault/raw/episodes/`，不修改任何任务或配置：
   ```sh
-  python -B adapters/orca/export_episode.py --item <n> --project <项目>
+  python -B adapters/orca/export_episode.py --item 42 --project demo
   ```
-- **其他宿主**：在 `memory/episodes/<项目>/YYYY-MM-DD-<唯一ID>.md` 新建纯文本胶囊即可。旧胶囊绝不原地覆盖，决定反转时另立新条并用 `supersedes` 指向旧 ID。
+- **其他宿主**：按[完整范例](memory/README.md)在 `memory/vault/raw/episodes/<项目>/` 新建 OKF v0.3 Markdown 文件。决定反转时追加事件并引用旧记录，保留原文。
+
+把可复用的结论整理到同一 Vault 的 `wiki/`，注明原始证据和适用范围。用 `python -B core/recall.py status` 查看尚未编入知识页的事件。
 
 ---
 
@@ -118,11 +123,9 @@ python -B routing/probe_models.py --write-catalog routing/catalog.json
 
 探针只读探测本机已装 CLI，不会自动改写 `bindings.json`；核对输出中的 `warnings` 后，按 [路由协议](routing/policy.md) 调整你的槽位映射即可。
 
-### 可选 2 · 叠加编译型知识库（Google OKF v0.3 + Knowledge Compiler）
+### 可选 2 · 提取 PDF、PPTX、Word 文档或浏览 WebGL 图谱
 
-> **不装它也能 100% 完整使用天枢。** 只有当你的记忆胶囊攒到几十上百条，想把零散记录归纳成按主题组织的 Markdown Wiki（带 `index.md` 目录与关联跳转），或顺带收录 PDF / PPTX / Word 文档时，才需要考虑这一项。
-
-天枢通过独立的 `adapters/okf_kc/` 零魔改桥接官方 [knowledge-compiler](https://github.com/GoogleCloudPlatform/knowledge-compiler)，不 Fork 上游源码、可随时跟进官方更新；未安装时相关命令会自动降级回纯标准库检索。完整的安装、初始化、编译规则与升级步骤请见 [OKF / Knowledge Compiler 可选接入指南](adapters/okf_kc/README.md)。
+原生引擎已支持 OKF v0.3 知识库的初始化、检索、原文查看和体检。需要高级文档提取、WebGL 图谱或官方插件时，可通过 [可选桥接指南](adapters/okf_kc/README.md) 在同一 Vault 上叠加 Google [knowledge-compiler](https://github.com/GoogleCloudPlatform/knowledge-compiler)，无需修改上游源码。
 
 ### 可选 3 · 按需整理 Orca 派出的 Codex 侧栏会话
 
@@ -138,15 +141,16 @@ python -B adapters/orca/tidy_codex_threads.py --dry-run
 
 | 场景 | 命令（在仓库根目录执行） |
 | --- | --- |
-| 检索历史记忆 | `python -B core/recall.py list --prefer-project <项目> --query "<线索>"` |
-| 查看记忆原文与替代链 | `python -B core/recall.py show <id>` |
+| 初始化与查看状态 | `python -B core/recall.py init`、`python -B core/recall.py status` |
+| 检索知识页和原始事件 | `python -B core/recall.py query "<线索>" --prefer-project demo --include-raw` |
+| 查看原文、信任分级与替代提示 | `python -B core/recall.py show "<ID或路径>"` |
 | 记忆体检（含凭据与断链） | `python -B core/recall.py check` |
 | Orca 单向导出胶囊 | `python -B adapters/orca/export_episode.py --item <n> --project <项目>` |
 | 刷新本机模型能力快照 | `python -B routing/probe_models.py --write-catalog routing/catalog.json` |
 | 核验需求 Git 边界 | `python -B core/context_guard.py --requirement '<ID>' --workspace '<工作区>' --repo '<仓库>' --expected-branch '<分支>' --expected-commit '<SHA>'` |
 | 全量单测与架构守门 | `python -B -m unittest discover -s tests -v` |
 
-> 若已按需启用可选的 OKF 知识库，对应的 `status` / `sync-raw` / `query` / `check` 命令见 [OKF 可选接入指南](adapters/okf_kc/README.md)。
+> 迁移前先做仓外备份，再运行 `python -B core/recall.py migrate-legacy --dry-run`。完整参数及迁移步骤见[记忆指南](memory/README.md)。
 
 ## 目录与架构
 
@@ -154,17 +158,17 @@ python -B adapters/orca/tidy_codex_threads.py --dry-run
 
 | 目录 / 文件 | 作用 |
 | --- | --- |
-| [core/](core/) | 端口定义、记忆服务、胶囊解析、凭据检测、原子写入与边界门禁 |
+| [core/](core/) | 原生 OKF v0.3 引擎、端口与记忆服务、安全检测和边界门禁 |
 | [routing/](routing/policy.md) | 弹性路由与协作协议、能力探针与示例配置 |
-| [memory/](memory/README.md) | 不可变胶囊写法、范例与 20 条跨月召回评估样例 |
+| [memory/](memory/README.md) | 单一 Vault 规范、事件和知识页范例、迁移与跨月召回评估 |
 | [adapter-contract.md](adapter-contract.md) | 为新宿主编写薄适配层的五动作契约 |
 | [adapters/orca/](adapters/orca/README.md) | Orca Bot 挂载地图、派发模板、单向导出与侧栏整理 |
-| [adapters/okf_kc/](adapters/okf_kc/README.md) | 可选的 Google OKF v0.3 + Knowledge Compiler 零魔改桥接 |
+| [adapters/okf_kc/](adapters/okf_kc/README.md) | 可选的 Google knowledge-compiler 零魔改桥接 |
 
 ## 隐私与安全
 
-`.gitignore` 默认拦截本机的 `routing/catalog.json`、`routing/bindings.json`、`memory/episodes/**/*.md`、`memory/vault/` 以及 `.backups/`，防止代理端口、模型清单、私有项目细节和临时备份被误推公网。
+`.gitignore` 默认拦截本机的 `routing/catalog.json`、`routing/bindings.json`、旧目录 `memory/episodes/`、`memory/vault/` 以及 `.backups/`，防止代理端口、模型清单、私有项目细节和临时备份被误推公网。
 
-跨机同步记忆时，建议用独立的私有仓库管理记忆目录；共享前先运行 `python -B core/recall.py check` 并人工复核。你也可以在本机设置逗号分隔的环境变量 `AGENT_CORE_PRIVATE_TERMS`，让单测与体检流程额外拦截自定义敏感词。
+自定义 Vault 时，用 `KC_VAULT_PATH` 或 `--vault` 指向受限目录，另行确认该目录不会被 Git 跟踪。跨机同步记忆时，建议用独立的私有仓库管理 Vault；共享前先运行 `python -B core/recall.py check` 并人工复核。你也可以在本机设置逗号分隔的环境变量 `AGENT_CORE_PRIVATE_TERMS`，让单测与体检流程额外拦截自定义敏感词。
 
 [MIT License](LICENSE)

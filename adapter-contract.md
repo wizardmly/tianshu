@@ -9,8 +9,17 @@
 | `dispatch` | 任务引用、`context_scope`、目标与边界、槽位和绑定、工作区与基线、只读要求、验收标准、可选并行边界与共享资源归属、验证范围、可选回退备份位置 | 会话引用、实际 `context_scope`、实际工作区、基线 SHA、实际能力或启动错误 |
 | `followup` | 同一 `context_scope` 下的任务和会话引用、增量要求、预期 SHA 或版本 | 接受状态、当前引用和版本；scope 不一致时拒绝并返回可恢复现场 |
 | `approve` | 冻结的完整 SHA、评审证据、可追溯的验证结果（命令、环境与范围）与变更范围 | 同一 SHA 的放行或退回、阻断问题和证据；版本漂移即失效 |
-| `export_episode` | 已有任务、结单说明、首审证据、可选项目与替代关系 | 脱敏胶囊路径、跳过或拒绝原因，原始任务保持原样 |
+| `export_episode` | 已有任务、`context_scope`、结单说明、首审证据、目标 Vault、可选项目与替代关系 | 脱敏 OKF v0.3 事件路径、跳过或拒绝原因，原始任务保持原样 |
 | `bootstrap` | 核心根目录、当前项目、宿主能力 | 最短地图、可用动作和缺失项，不修改全局默认值 |
+
+## 单一 Vault 导出契约
+
+1. 默认使用 `memory/vault/`，支持 `KC_VAULT_PATH` 或 `--vault`。所有宿主向同一 Vault 的 `raw/episodes/` 直接追加 UTF-8 Markdown 原始事件。按项目保留相对子目录，禁止写入第二套事件库。
+2. Frontmatter 使用 OKF v0.3 的 `type`、`title`、`description`、`tags` 等字段。按 §4.1 扩展映射唯一 ID（`x-tianshu-id`）、项目（`x-tianshu-project`）、实际范围（`x-tianshu-scope`）、提交（`x-tianshu-commit-sha`）、检索词（`x-tianshu-anchors`）、Bot（`x-tianshu-bot`）与任务条目（`x-tianshu-item`）。缺少证据的字段不得编造。
+3. 写入前检测凭据、本机路径和可选的 `AGENT_CORE_PRIVATE_TERMS` 私词。保留取舍、排除项和首审证据，遇到重复或冲突返回原因。纠错另写新事件并引用旧记录，`wiki/` 中的编译知识页保留出处。详见[存储范例](memory/README.md)。
+4. 宿主向核心传入真实角色和范围。子会话查询、查看和体检默认传 `--role child --scope current`。跨范围时按[路由协议](routing/policy.md)显式授权并实时核对工作区、仓库、分支和 HEAD。
+
+## 执行与验收边界
 
 在非容器环境，工作区隔离不等于权限隔离。启动前核对仓库、分支、基线和未提交改动，写操作限定在授权目录，审查提供只读上下文。换档先确认旧写者停止，交接现场，避免两个会话同时改同一工作区。
 上下文范围也需要隔离。主聊天可主动召回历史会话，主控子聊天默认只使用当前 `context_scope`。其他会话的标题、摘要和消息不属于当前任务证据，除非任务书明确授权跨 scope 读取并完成需求边界核验。核心和 Orca 适配器都执行这个门禁，不能只在提示词中约定。
