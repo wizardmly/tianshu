@@ -14,7 +14,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
 from core.memory_service import MemoryService
 from core.okf_format import parse_raw_episode
-from core.security import (PRIVATE_LOCATION, SecretDetectedError, is_unsafe, private_terms,
+from core.security import (PRIVATE_LOCATION, SecretDetectedError, check_secrets, private_terms,
                            redact_locations, walk_files)
 from core.session_scope import current_scope
 
@@ -154,7 +154,7 @@ def export(item, args):
     status = item.get("status") or "unknown"
     terms = private_terms()
     for value in (title, bot, note, desc, done, project, status, *reports):
-        if is_unsafe(value, terms):
+        if check_secrets(value) or any(term in value.casefold() for term in terms):
             raise SecretDetectedError("secret detected")
     if not valid_project(project):
         raise ValueError("invalid project")

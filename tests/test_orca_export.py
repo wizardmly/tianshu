@@ -88,13 +88,17 @@ class ExportTests(unittest.TestCase):
 
     def test_private_content_rejected_before_truncation(self):
         private = uuid4().hex
-        self.item["status"] = "/home" + "/" + private
-        self.single(code=1)
-        self.item["status"] = "done"
         self.item["description"] = "x" * 500 + private
         with patch.dict(os.environ, AGENT_CORE_PRIVATE_TERMS=private):
             self.assertNotIn(private, str(self.single("--dry-run", code=1)))
         self.assertFalse(self.vault.exists())
+        self.item["description"] = "清理旧记录"
+        self.item["status"] = "/home" + "/" + private
+        result = self.single()
+        record = parse_raw_episode(self.root / result["path"])
+        self.assertEqual(record["status"], "stable")
+        self.assertEqual(record["x-tianshu-item-status"], "~")
+        self.assertNotIn(private, record["text"])
 
     def test_show_and_force(self):
         result = self.single()
@@ -228,8 +232,11 @@ class ExportTests(unittest.TestCase):
                 self.assertEqual(exporter.clean(f"`{host}`"), "`<host>`")
         self.assertEqual(exporter.clean(f"/home/{account}；已核对"), "~；已核对")
         self.item["description"] = f"修复 `{home}`，已完成 ({host})"
-        self.single(code=1)
-        self.assertFalse(self.vault.exists())
+        record = parse_raw_episode(self.root / self.single()["path"])
+        self.assertIn("修复 `~`，已完成 (<host>)", record["body"])
+        self.assertNotIn(account, record["text"])
+        self.assertNotIn(host, record["text"])
+        self.assertTrue(MemoryService(self.root).check()["ok"])
 
     def test_report_order_sha_and_substantive_clues(self):
         self.show["result"]["events"] = [{"text": "已拉起只读盲审\n等待一审\n盲审完成\n## 首审缺陷\n"
