@@ -20,7 +20,7 @@ from urllib.parse import quote
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from core.capsule import check_secrets, redact_locations
+from core.security import check_secrets, redact_locations
 
 PREAMBLE = "You are working inside Orca"
 

@@ -12,9 +12,10 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
-from core.capsule import (PRIVATE_LOCATION, SecretDetectedError, atomic_write, check_secrets,
-                          redact_locations, serialize_capsule)
-from core.memory_service import mirror_episode_to_vault
+from core.memory_service import MemoryService
+from core.okf_format import parse_raw_episode
+from core.security import (PRIVATE_LOCATION, SecretDetectedError, is_unsafe, private_terms,
+                           redact_locations, walk_files)
 from core.session_scope import current_scope
 
 
@@ -151,8 +152,9 @@ def export(item, args):
     reports = list(evidence(item))
     project = args.project if args.project is not None else project_name(item)
     status = item.get("status") or "unknown"
+    terms = private_terms()
     for value in (title, bot, note, desc, done, project, status, *reports):
-        if check_secrets(value):
+        if is_unsafe(value, terms):
             raise SecretDetectedError("secret detected")
     if not valid_project(project):
         raise ValueError("invalid project")
@@ -164,22 +166,24 @@ def export(item, args):
         raise ValueError("missing date")
     slug = re.sub(r"[^\w.-]+", "-", bot).strip(".-") or "unknown"
     episode_id = f"orca-{slug}-{number}"
-    directory = args.root / "memory" / "episodes"
-    # Closing or reopening changes the preferred date, but not the item identity.
-    previous = list(directory.rglob(f"????-??-??-{episode_id}.md"))
-    if len(previous) > 1:
-        raise ValueError("duplicate episode")
+    service = MemoryService(args.root, args.vault)
+    errors = []
+    previous = []
+    for path in walk_files(service.raw, errors, markdown_only=True):
+        record = parse_raw_episode(path)
+        if record.get("x-tianshu-id") == episode_id:
+            previous.append((path.relative_to(service.raw), record))
+    if errors or len(previous) > 1:
+        raise ValueError("unsafe or ambiguous episode destination")
     if previous:
-        path = previous[0]
-        parts = path.relative_to(directory).parts
-        previous_project = parts[0] if len(parts) > 1 else project
-        if args.project and args.project != previous_project:
+        relative, record = previous[0]
+        project = record["project"] or relative.parts[0]
+        if args.project and args.project != project:
             raise ValueError("conflicting project")
-        project, date = previous_project, path.name[:10]
+        date = record["date"] or date
+        parent, filename = relative.parent, relative.name
     else:
-        path = directory / project / f"{date}-{episode_id}.md"
-    if not path.resolve().is_relative_to(args.root.resolve() / "memory" / "episodes"):
-        raise ValueError("unsafe path")
+        parent, filename = project, f"{date}-{episode_id}.md"
     sha = None
     for source in (note, *reversed(reports), desc, done):
         hashes = re.findall(r"(?i)(?<![a-f0-9])[a-f0-9]{40}(?![a-f0-9])", source)
@@ -190,7 +194,7 @@ def export(item, args):
     note, keywords, proof = parse_close_note(note)
     anchors = list(dict.fromkeys([project, clean(title, 96), f"#{number}", *keywords]))
     summary = clean(note or desc or done or title, 180)
-    meta = {"id": episode_id, "date": date, "project": project, "status": status,
+    meta = {"title": clean(title), "id": episode_id, "date": date, "project": project, "status": status,
             "bot": bot, "number": number, "created_at": created, "closed_at": closed,
             "commit_sha": sha, "summary": summary, "anchors": anchors}
     scope = current_scope()
@@ -212,26 +216,10 @@ def export(item, args):
     lines.extend(["", "## 首审与踩坑"])
     lines.extend("- " + clue for clue in clues or ["未提取到明确线索。"])
     lines.extend(["", "## 召回词", " · ".join(anchors)])
-    relative = path.relative_to(args.root).as_posix()
-    if path.exists() and not args.force:
-        return {"action": "skipped", "path": relative}
-    if args.dry_run:
-        return {"action": "dry-run", "path": relative}
-
-    body = "\n".join(lines)
-    serialized = serialize_capsule(meta, body)
-    if check_secrets(serialized):
-        raise SecretDetectedError("secret detected")
-    vault = args.vault or args.root / "memory" / "vault"
-    parent = path.relative_to(directory).parent
-    # Validate the destination and exact bytes before committing the local episode.
-    preview = mirror_episode_to_vault(parent, path.name, serialized, vault, overwrite=args.force, dry_run=True)
-    atomic_write(path, serialized, overwrite=args.force)
-    result = {"action": "written", "path": relative}
-    if preview is not None:
-        mirrored = mirror_episode_to_vault(parent, path.name, serialized, vault, overwrite=args.force)
-        if mirrored is not None:
-            result.update(vault_raw_path=mirrored["path"], vault_raw_action=mirrored["action"])
+    result = service.write_raw_episode(parent, filename, meta, "\n".join(lines),
+                                       overwrite=args.force, dry_run=args.dry_run)
+    target = service.vault / result["path"]
+    result["path"] = (target.relative_to(service.root) if target.is_relative_to(service.root) else target).as_posix()
     return result
 
 

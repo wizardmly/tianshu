@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from core.capsule import PRIVATE_LOCATION, check_secrets
+from core.security import PRIVATE_LOCATION, check_secrets, is_unsafe, private_terms
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -76,11 +76,6 @@ def model_pattern(*documents, local_names=()):
     # Individual words may occur inside schema fields such as supported_reasoning_levels.
     features.extend(r"(?<![a-z0-9_])" + re.escape(token) + r"(?![a-z0-9_])" for token in sorted(tokens - efforts))
     return re.compile("|".join(features), re.I)
-
-
-def private_terms():
-    raw = os.environ.get("AGENT_CORE_PRIVATE_TERMS", "")
-    return [word.strip().casefold() for word in re.split(r"[,;\n]", raw) if word.strip()]
 
 
 def runtime_file(path):
@@ -187,12 +182,10 @@ class HardcodeBoundary(unittest.TestCase):
         self.assertEqual([f"{path}:{n}" for path, n, line in source_lines()
                           if any(term in line.casefold() for term in terms) or PRIVATE_LOCATION.search(line)], [])
 
-    def test_runtime_episodes_allow_names_but_forbid_private_locations(self):
-        for path in (ROOT / "memory/episodes").rglob("*.md"):
-            if path.is_file():
-                for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-                    self.assertIsNone(PRIVATE_LOCATION.search(line), f"{path.relative_to(ROOT)}:{n}")
-
+    def test_runtime_data_excluded_from_public_source_scan(self):
+        for path in (*LOCAL_DATA, "memory/vault/log.md", ".backups/config", "memory/episodes/demo/one.md"):
+            self.assertTrue(runtime_file(path))
+        self.assertFalse(runtime_file("memory/episodes/.gitkeep"))
         with TemporaryDirectory() as directory, patch(__name__ + ".ROOT", Path(directory)):
             episodes = Path(directory) / "memory/episodes"
             (episodes / "project").mkdir(parents=True)
@@ -211,6 +204,12 @@ class HardcodeBoundary(unittest.TestCase):
             self.assertEqual(private_terms(), [])
         with patch.dict(os.environ, AGENT_CORE_PRIVATE_TERMS="PrivateOne; privateTwo,\n"):
             self.assertEqual(private_terms(), ["privateone", "privatetwo"])
+
+    def test_random_private_term_blocks_case_insensitive_match(self):
+        marker = uuid4().hex
+        with patch.dict(os.environ, AGENT_CORE_PRIVATE_TERMS=marker):
+            self.assertTrue(is_unsafe("prefix " + marker.upper(), private_terms()))
+            self.assertFalse(is_unsafe("public", private_terms()))
 
     def test_private_location_examples(self):
         account = uuid4().hex

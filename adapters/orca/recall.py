@@ -14,7 +14,18 @@ from core.recall import main as recall_main
 
 
 def main(argv=None):
-    return recall_main(recall_arguments(sys.argv[1:] if argv is None else argv))
+    args = list(sys.argv[1:] if argv is None else argv)
+    # Normalize both long forms so the bridge never appends a second scope.
+    normalized = []
+    for arg in args:
+        key, sep, value = arg.partition("=")
+        if key in ("--scope", "--context-scope", "--role", "--context-role"):
+            normalized.append(key.replace("--context-", "--"))
+            if sep:
+                normalized.append(value)
+        else:
+            normalized.append(arg)
+    return recall_main(recall_arguments(normalized))
 
 
 if __name__ == "__main__":

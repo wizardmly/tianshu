@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from adapters.orca.context import host_context, recall_arguments
 from core import recall
-from core.capsule import write_capsule
+from core.memory_service import MemoryService
 
 
 _PROCESS_ENV_KEYS = frozenset(
@@ -23,11 +23,10 @@ class ContextIsolationTests(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.episodes = self.root / "memory" / "episodes" / "demo"
-        self.episodes.mkdir(parents=True)
+        service = MemoryService(self.root)
         for name, scope in (("one", "orca_chat_id:one"), ("two", "orca_chat_id:two")):
-            write_capsule(
-                self.episodes / f"2026-12-25-{name}.md",
+            service.write_raw_episode(
+                "demo", f"2026-12-25-{name}.md",
                 {"id": name, "context_scope": scope},
                 f"# {name}\n\n{scope}",
             )

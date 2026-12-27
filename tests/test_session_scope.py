@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from core.capsule import write_capsule
+from core.memory_service import MemoryService
 from core import recall
 from core.session_scope import current_scope
 
@@ -25,11 +25,10 @@ class SessionScopeTests(unittest.TestCase):
     def test_recall_current_scope_filters_episodes(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
-            directory = root / "memory" / "episodes" / "demo"
-            directory.mkdir(parents=True)
+            service = MemoryService(root)
             for name, scope in (("one", "orca_chat_id:one"), ("two", "orca_chat_id:two")):
-                write_capsule(
-                    directory / f"2026-12-25-{name}.md",
+                service.write_raw_episode(
+                    "demo", f"2026-12-25-{name}.md",
                     {"id": name, "project": "demo", "session_scope": scope},
                     f"# {name}\n\n{scope}",
                 )

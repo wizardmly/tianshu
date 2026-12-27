@@ -12,6 +12,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from adapters.okf_kc import OkfKcEngine, cli, engine
+from core.memory_service import MemoryService
 
 
 def response(data, code=0):
@@ -61,6 +62,20 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(result.results[0].via_edges, tuple(row["via_edges"]))
         self.assertTrue(result.results[0].untrusted)
         self.assertEqual(result.epistemic_alerts[0].related_status, "old")
+
+    def test_scope_and_raw(self):
+        self.assertFalse(self.adapter.query(self.vault, "q", scope="restricted").available)
+        self.run.assert_not_called()
+        self.run.return_value = response({"results": []})
+        self.adapter.query(self.vault, "q", include_raw=True)
+        self.assertIn("--include-raw", self.run.call_args.args[0])
+
+    def test_native_fallback(self):
+        with TemporaryDirectory() as temp, patch.object(engine, "_command", return_value=None):
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(cli.main(["query", "q", "--root", temp, "--json"]), 0)
+            self.assertEqual(json.loads(out.getvalue())["engine"], "tianshu-okf-v0.3")
+            self.run.assert_not_called()
 
     def test_module_fallback(self):
         self.run.return_value = response({"results": []})
@@ -132,7 +147,8 @@ class AdapterTests(unittest.TestCase):
             episodes = Path(temp) / "memory" / "episodes"
             episodes.mkdir(parents=True)
             (episodes / "a.md").write_text("sk-" + uuid4().hex, encoding="utf-8")
-            self.assertEqual(cli.main([*args, "sync-raw", "--json"]), 1)
+            with self.assertRaises(SystemExit):
+                cli.main([*args, "sync-raw", "--json"])
             vault.mkdir()
             (vault / "purpose.md").write_text("sk-" + uuid4().hex, encoding="utf-8")
             self.assertEqual(cli.main([*args, "check", "--strict", "--json"]), 1)
@@ -141,6 +157,17 @@ class AdapterTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("vault-query") and shutil.which("vault-lint"), "requires knowledge-compiler")
 class InstalledEngineTests(unittest.TestCase):
+    def test_real_raw_preserves_tianshu_identity(self):
+        with TemporaryDirectory() as temp:
+            service = MemoryService(temp, Path(temp) / "custom", OkfKcEngine())
+            service.write_raw_episode("demo", "date-example.md", {"id": "example", "context_scope": "one"}, "离线缓存")
+            report = service.query("离线缓存", include_raw=True, access_args=None, environ={})
+            self.assertEqual(report["engine"], "okf_kc")
+            hit, = report["episodes"]
+            self.assertEqual((hit["id"], hit["scope"], hit["project"]), ("example", "one", "demo"))
+            self.assertTrue(hit["untrusted"])
+            self.assertTrue(service.check(strict=True)["ok"])
+
     def test_real_chinese_query_and_lint(self):
         with TemporaryDirectory() as temp:
             vault = Path(temp)

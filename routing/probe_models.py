@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from core.capsule import PRIVATE_LOCATION, atomic_write, check_secrets
+from core.security import PRIVATE_LOCATION, atomic_write, check_secrets
 
 INVALID_CONFIG = "invalid config.toml"
 INVALID_CATALOG = "invalid or unreadable codex catalog"

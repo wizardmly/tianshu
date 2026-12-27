@@ -82,7 +82,7 @@ class ProbeTests(unittest.TestCase):
     def test_failed_replace_keeps_old_catalog(self):
         path = self.home / "out.json"
         path.write_text("old", encoding="utf-8")
-        with patch("core.capsule.os.replace", side_effect=OSError), patch("core.capsule.os.fsync") as sync:
+        with patch("core.security.os.replace", side_effect=OSError), patch("core.security.os.fsync") as sync:
             with self.assertRaises(OSError):
                 probe.main(["--write-catalog", str(path)])
             sync.assert_called_once()

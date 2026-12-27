@@ -1,4 +1,4 @@
-"""Contracts for compiled knowledge. Raw recall belongs to the application."""
+"""Immutable OKF knowledge engine contracts."""
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -12,6 +12,10 @@ class KnowledgeHit:
     excerpt: str
     path: str = ""
     status: str = ""
+    trust_tier: str = "unverified"
+    is_stale: bool = False
+    scope: str = ""
+    project: str = ""
     graph_boost: float = 0.0
     via_edges: tuple[dict[str, Any], ...] = ()
     untrusted: bool = False
@@ -57,6 +61,7 @@ class KnowledgeEnginePort(Protocol):
     def status(self, *, check_upstream: bool = False) -> EngineStatus: ...
 
     def query(self, vault_root: Path, query_text: str, *, limit: int = 10,
-              expand_hops: int = 1) -> KnowledgeQueryResult: ...
+              expand_hops: int = 1, include_raw: bool = False,
+              scope: str | None = None) -> KnowledgeQueryResult: ...
 
     def lint(self, vault_root: Path, *, strict: bool = False) -> LintResult: ...

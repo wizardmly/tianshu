@@ -1,235 +1,251 @@
-"""Coordinate immutable episodes and an optional compiled wiki."""
-from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+# SPDX-License-Identifier: MIT
+"""Application boundary for one canonical OKF vault."""
+from dataclasses import asdict
+import json
 import os
 from pathlib import Path
 import re
-from typing import Any
 
 from core import recall
-from core.capsule import (PRIVATE_LOCATION, SecretDetectedError, atomic_write, check_secrets,
-                          episode_scope, load_episodes, parse_capsule, supersedes_cycles)
-from core.ports import EngineStatus, KnowledgeEnginePort, KnowledgeQueryResult, LintResult
+from core.okf_engine import Corpus, NativeOkfEngine
+from core.okf_format import (derive_trust_tier, init_vault, is_stale, parse_raw_episode,
+                             prepend_log_entry, render_raw_episode)
+from core.ports import KnowledgeEnginePort
+from core.security import SecretDetectedError, atomic_write, is_unsafe, private_terms, safe_path, walk_files
 
 
-def default_vault_path(root: Path, explicit: Path | None = None,
-                       environ: Mapping[str, str] | None = None) -> Path:
+def default_vault_path(root, explicit=None, environ=None):
     env = os.environ if environ is None else environ
-    return (explicit or Path(env.get("KC_VAULT_PATH") or root / "memory" / "vault")).expanduser()
+    return Path(explicit or env.get("KC_VAULT_PATH") or Path(root) / "memory/vault").expanduser()
 
 
-def _private_terms(environ):
-    env = os.environ if environ is None else environ
-    return tuple(word.strip().casefold() for word in re.split(r"[,;\n]", env.get("AGENT_CORE_PRIVATE_TERMS", ""))
-                 if word.strip())
-
-
-def _unsafe(text, terms=()):
-    return bool(check_secrets(text) or PRIVATE_LOCATION.search(text)
-                or any(term in text.casefold() for term in terms))
-
-
-def _target(vault, relative):
-    if relative.anchor or not relative.parts or _unsafe(relative.as_posix()):
-        raise ValueError("expected relative episode path")
-    for part in relative.parts:
-        if part.endswith((".", " ")) or re.search(r'[<>:"/\\|?*\x00-\x1f]', part):
-            raise ValueError("invalid episode path component")
-    base = vault / "raw" / "episodes"
-    target = base / relative
-    resolved_base = vault.resolve() / "raw" / "episodes"
-    if base.resolve() != resolved_base or not target.resolve().is_relative_to(resolved_base):
-        raise ValueError("episode outside vault")
-    if target.is_dir():
-        raise ValueError("invalid mirror destination")
-    for parent in target.parents:
-        if parent.exists():
-            if not parent.is_dir():
-                raise ValueError("invalid mirror directory")
-            break
-    return target
-
-
-def _copy(target, text, overwrite, dry_run=False, terms=()):
-    if _unsafe(text, terms):
-        raise SecretDetectedError("secret or private location detected")
-    if not overwrite and target.exists():
-        return "skipped"
-    if not dry_run:
-        atomic_write(target, text, overwrite=overwrite)
-    return "written"
-
-
-def mirror_episode_to_vault(project: str | Path, filename: str, text: str, vault_root: Path, *,
-                            overwrite: bool = False, dry_run: bool = False) -> dict[str, str] | None:
-    """Accept a project name or the full relative parent of an archived episode."""
-    if not (vault_root / "raw").is_dir():
-        return None
-    if not project or project == "." or not filename or Path(filename).name != filename:
-        raise ValueError("invalid episode path component")
-    target = _target(vault_root, Path(project) / filename)
-    return {"action": _copy(target, text, overwrite, dry_run),
-            "path": target.relative_to(vault_root).as_posix()}
-
-
-def _markdown(directory):
-    return sorted(path for path in directory.rglob("*.md") if path.is_file())
-
-
-def _uncompiled(vault, raw, wiki):
-    references = []
-    for path in wiki:
-        try:
-            if not path.resolve().is_relative_to(vault.resolve()):
-                continue
-            references.append(path.read_text(encoding="utf-8-sig"))
-        except (OSError, UnicodeError, RuntimeError):
-            continue  # check() reports unreadable files.
-    corpus = "\n".join(references)
+def _uncompiled(corpus):
+    references = "\n".join([*corpus.indexes.values(), *(n.text for n in corpus.notes.values() if not n.raw)])
     missing = []
-    for path in raw:
+    for note in corpus.notes.values():
+        if not note.path.startswith("raw/episodes/"):
+            continue
+        path = Path(note.path)
         short = re.sub(r"^\d{4}-\d\d-\d\d[-_]", "", path.stem)
-        try:
-            if not path.resolve().is_relative_to(vault.resolve()):
-                continue
-            key = parse_capsule(path)["id"]
-        except (OSError, ValueError, RuntimeError):
-            key = path.stem
-        aliases = {path.name, path.stem, short, key} - {""}
-        if not any(alias in corpus and re.search(r"(?<![\w-])" + re.escape(alias) + r"(?![\w-])", corpus)
-                   for alias in aliases):
-            missing.append(key)
+        if not any(key in references and re.search(r"(?<![\w-])" + re.escape(key) + r"(?![\w-])", references)
+                   for key in {path.name, path.stem, short, note.id} - {""}):
+            missing.append(note.id)
     return sorted(missing)
 
 
-@dataclass
+def _protect(values, terms):
+    for value in values:
+        if is_unsafe(value, terms):
+            raise SecretDetectedError("sensitive content")
+
+
+def _diagnostics(corpus, terms):
+    def safe(value):
+        return "[redacted]" if is_unsafe(value, terms) else value
+
+    return {
+        "episode_errors": ["[redacted]" if corpus.scope is not None else safe(e) for e in corpus.errors],
+        "dangling_supersedes": [{k: safe(v) for k, v in row.items()} for row in corpus.dangling],
+        "supersedes_cycles": [[safe(key) for key in cycle] for cycle in corpus.cycles()],
+    }
+
+
 class MemoryService:
-    root: Path
-    vault: Path
-    engine: KnowledgeEnginePort | None = None
+    def __init__(self, root, vault=None, engine: KnowledgeEnginePort | None = None):
+        self.root = Path(root).expanduser().absolute()
+        self.vault = default_vault_path(self.root, vault).absolute()
+        self.native = NativeOkfEngine()
+        self.engine = engine if engine is not None else self.native
+        self.legacy = self.root / "memory/episodes"
+        self.raw = self.vault / "raw/episodes"
 
-    @property
-    def _episodes(self):
-        return self.root / "memory" / "episodes"
+    def init(self, *, force=False):
+        init_vault(self.vault, force=force)
+        return {"vault": str(self.vault), "okf_version": "0.3", "engine": self.native.status().name}
 
-    @property
-    def _raw(self):
-        return self.vault / "raw" / "episodes"
+    def _remaining(self, corpus, paths):
+        return sum("raw/episodes/" + p.relative_to(self.legacy).as_posix() not in corpus.notes for p in paths)
 
-    def status(self, *, check_upstream: bool = False) -> dict[str, Any]:
-        raw = _markdown(self._raw)
-        wiki = _markdown(self.vault / "wiki")
-        engine = (self.engine.status(check_upstream=check_upstream) if self.engine is not None
-                  else EngineStatus("none", False))
+    def status(self, *, check_upstream=False):
+        corpus = Corpus(self.vault)
+        native = self.native.status()
+        engine = self.engine.status(check_upstream=check_upstream)
         return {
-            "root": str(self.root), "vault": str(self.vault), "vault_exists": self.vault.is_dir(),
-            "episodes_total": len(_markdown(self._episodes)), "raw_episodes_total": len(raw),
-            "wiki_notes_total": sum(path.name != "index.md" for path in wiki),
-            "uncompiled_episodes": _uncompiled(self.vault, raw, wiki), "engine": asdict(engine),
+            "vault": str(self.vault), "vault_exists": self.vault.is_dir(), "okf_version": "0.3",
+            "raw_episodes_total": sum(p.startswith("raw/episodes/") for p in corpus.notes),
+            "wiki_notes_total": sum(not n.raw for n in corpus.notes.values()),
+            "uncompiled_episodes": _uncompiled(corpus),
+            "legacy_episodes_remaining": self._remaining(corpus, walk_files(self.legacy, [], markdown_only=True)),
+            "engine": asdict(engine if engine.available else native), "native_engine": asdict(native),
+            "upstream_engine": asdict(engine) if self.engine is not self.native else None,
         }
 
-    def sync_raw(self, *, dry_run: bool = False, force: bool = False,
-                 environ: Mapping[str, str] | None = None) -> dict[str, Any]:
-        terms = _private_terms(environ)
-        report = {"copied": [], "skipped": [], "rejected": []}
-        for path in _markdown(self._episodes):
-            relative = path.relative_to(self._episodes)
-            name = relative.as_posix()
-            if _unsafe(name, terms):
-                report["rejected"].append("[redacted]")
-                continue
-            try:
-                if not path.resolve().is_relative_to(self._episodes.resolve()):
-                    raise ValueError("episode outside library")
-                target = _target(self.vault, relative)
-                action = _copy(target, path.read_text(encoding="utf-8-sig"), force, dry_run, terms)
-            except (OSError, ValueError, RuntimeError):
-                report["rejected"].append(name)
-            else:
-                report["copied" if action == "written" else "skipped"].append(name)
-        return report
-
-    def query(self, query_text: str, *, access_args: Any, limit: int = 10, expand_hops: int = 1,
-              include_raw: bool = False, project: str | None = None, prefer_project: str | None = None,
-              environ: Mapping[str, str] | None = None) -> dict[str, Any]:
+    def query(self, query_text, *, access_args, limit=10, expand_hops=1, include_raw=False, project=None,
+              prefer_project=None, environ=None):
         scope, receipt = recall.resolve_access(access_args, environ=environ)
-        upstream = KnowledgeQueryResult(False, query_text)
-        # Compiled pages and their alerts are global, even when sourced from scoped episodes.
-        if scope is None and self.engine is not None and (self.vault / "wiki").is_dir():
-            upstream = self.engine.query(self.vault, query_text, limit=limit, expand_hops=expand_hops)
-        wiki = [asdict(hit) for hit in upstream.results if not project or any(
-            project.casefold() in field.casefold() for field in (hit.id, hit.path, hit.title, hit.excerpt)
-        )]
-        report = {"query": query_text, "upstream_available": upstream.available,
-                  "wiki_results": wiki, "epistemic_alerts": [asdict(a) for a in upstream.epistemic_alerts],
-                  "episodes": []}
-        report["authorization"] = receipt
-        if upstream.error:
-            report["engine_error"] = upstream.error
-        if include_raw or not upstream.available or not wiki:
-            has_local = any(path.is_file() for path in self._episodes.rglob("*.md"))
-            directory = self._episodes if has_local else self._raw
-            ep_errors = []
-            records, dangling = load_episodes(directory, errors=ep_errors)
-            # A broken file has no trustworthy scope. Never expose its name to scoped readers.
-            private = _private_terms(environ)
-            report["episode_errors"] = [
-                "[redacted]: " + error.rsplit(": ", 1)[-1] if scope is not None or _unsafe(error, private)
-                else error for error in ep_errors
-            ]
-            visible = [r for r in records if scope is None or episode_scope(r) == scope]
-            ids = {r["id"] for r in visible}
-            for record in visible:
-                record["superseded_by"] = [key for key in record["superseded_by"] if key in ids]
-            report["dangling_supersedes"] = [link for link in dangling if link["id"] in ids]
-            if project:
-                visible = [r for r in visible if r["project"] == project]
-            terms = recall.query_terms(query_text)
+        if limit < 1 or expand_hops not in (0, 1):
+            raise ValueError("invalid query options")
+        corpus = Corpus(self.vault, scope, include_raw)
+        result = None
+        name = self.native.status().name
+        if scope is None and self.engine is not self.native and not corpus.errors and query_text.strip():
+            status = self.engine.status()
+            if status.available:
+                candidate_limit = max(limit, len(corpus.notes)) if project or prefer_project else limit
+                result = self.engine.query(self.vault, query_text, limit=candidate_limit, expand_hops=expand_hops,
+                                           include_raw=include_raw)
+                if result.available:
+                    name = status.name
+        if result is None or not result.available:
+            result = self.native.query_corpus(corpus, query_text, limit, expand_hops, project, prefer_project)
+        rows = []
+        replacements = corpus.replacements()
+        for hit in result.results:
+            row = asdict(hit)
+            note = corpus.notes.get(hit.path)
+            if note:
+                row.update(id=note.id, project=note.fm.get("x-tianshu-project", hit.project),
+                           scope=note.fm.get("x-tianshu-scope", hit.scope),
+                           trust_tier=derive_trust_tier(note.fm), is_stale=is_stale(note.fm))
+            if project and project != row["project"]:
+                continue
+            if hit.path.startswith("raw/"):
+                if not include_raw:
+                    continue
+                row["superseded_by"] = replacements[hit.path]
+            rows.append(row)
+        if prefer_project:
+            rows.sort(key=lambda row: (row["score"], row["project"] == prefer_project), reverse=True)
+        rows = rows[:limit]
+        episodes = [row for row in rows if row["path"].startswith("raw/")]
+        wiki = [row for row in rows if not row["path"].startswith("raw/")]
+        diagnostics = _diagnostics(corpus, private_terms(environ))
+        diagnostics["episode_errors"].extend(corpus.unreadable)
+        return {
+            "query": query_text, "engine": name, "wiki_results": wiki, "episodes": episodes, "results": rows,
+            "epistemic_alerts": [asdict(a) for a in result.epistemic_alerts], "authorization": receipt,
+            **diagnostics,
+        }
 
-            def rank(record):
-                relevance = recall.score(record, terms)
-                preferred = record["project"] == prefer_project and (not terms or relevance > 0)
-                return relevance, preferred, record["date"]
+    def show(self, target, *, access_args, environ=None):
+        scope, receipt = recall.resolve_access(access_args, environ=environ)
+        corpus = Corpus(self.vault, scope)
+        key = str(target).replace("\\", "/").removeprefix("/")
+        note = corpus.notes.get(key)
+        if note is None:
+            matches = [n for n in corpus.notes.values() if key in (n.id, n.fm.get("id"))]
+            if len(matches) != 1:
+                raise ValueError("note not found or ambiguous")
+            note = matches[0]
+        meta = dict(note.fm)
+        if scope is not None:
+            # Never forward unresolved provenance or graph references to scoped clients.
+            for field in list(meta):
+                if field.startswith("x-kc-") or field in (
+                    "sources", "superseded_by", "supersedes", "contradicts", "extends", "complements", "corroborates"
+                ):
+                    del meta[field]
+        return {"id": note.id, "path": note.path, "title": note.title, "metadata": meta, "body": note.body,
+                "status": note.status, "trust_tier": derive_trust_tier(meta), "is_stale": is_stale(meta),
+                "superseded_by": corpus.replacements()[note.path], "authorization": receipt, "untrusted": note.raw}
 
-            visible.sort(key=rank, reverse=True)
-            report["episodes"] = [{key: r[key] for key in recall.FIELDS} for r in visible[:limit]]
+    def _write(self, relative, meta, body, *, overwrite, dry_run, terms, log_entry, actor):
+        target = safe_path(self.raw, relative)
+        if target.suffix.lower() != ".md" or target.is_dir():
+            raise ValueError("invalid episode file")
+        name = target.relative_to(self.vault).as_posix()
+        text = render_raw_episode(meta, body, actor=actor)
+        _protect((name, json.dumps(meta, ensure_ascii=False), body, text, log_entry or ""), terms)
+        if target.exists() and not overwrite:
+            return {"action": "skipped", "path": name}
+        if not dry_run:
+            self.init()
+            atomic_write(target, text, overwrite=overwrite)
+            if log_entry is not None:
+                prepend_log_entry(self.vault, log_entry or f"Wrote {name}")
+        return {"action": "dry-run" if dry_run else "written", "path": name}
+
+    def write_raw_episode(self, project, filename, meta, body, *, overwrite=False, dry_run=False,
+                          log_entry=None, environ=None):
+        if not project or not Path(project).parts or not filename or re.search(r"[/\\]", str(filename)):
+            raise ValueError("invalid episode path")
+        record = {"id": Path(filename).stem, "project": Path(project).parts[0], **meta}
+        actor = "tianshu/orca-exporter" if record.get("bot") else "tianshu/native-okf"
+        return self._write(f"{project}/{filename}", record, body, overwrite=overwrite, dry_run=dry_run,
+                           terms=private_terms(environ), log_entry=log_entry or "", actor=actor)
+
+    def migrate_legacy_episodes(self, *, legacy_dir=None, dry_run=False, force=False, environ=None):
+        base = Path(legacy_dir or self.legacy).expanduser().absolute()
+        if base.is_relative_to(self.vault) or self.vault.is_relative_to(base):
+            raise ValueError("legacy directory and vault must be disjoint")
+        terms = private_terms(environ)
+        report = {"migrated": [], "skipped": [], "rejected": [], "dry_run": dry_run}
+        errors = []
+        for path in walk_files(base, errors, markdown_only=True):
+            relative = path.relative_to(base)
+            name = relative.as_posix()
+            try:
+                record = parse_raw_episode(path)
+                _protect((name, record["text"]), terms)
+                body = record.pop("body")
+                record.pop("text")
+                record.pop("path")
+                result = self._write(relative, record, body, overwrite=force, dry_run=dry_run,
+                                     terms=terms, log_entry=None, actor="tianshu/native-okf")
+                report["skipped" if result["action"] == "skipped" else "migrated"].append(name)
+            except (OSError, ValueError, RuntimeError, TypeError):
+                report["rejected"].append("[redacted]")
+        report["rejected"].extend(["[redacted]"] * len(errors))
+        if report["migrated"] and not dry_run:
+            prepend_log_entry(self.vault, f"Migrated {len(report['migrated'])} legacy episodes.")
         return report
 
-    def check(self, *, strict: bool = False,
-              environ: Mapping[str, str] | None = None) -> dict[str, Any]:
-        terms = _private_terms(environ)
+    def check(self, *, strict=False, access_args=None, environ=None):
+        scope, receipt = (recall.resolve_access(access_args, environ=environ)
+                          if access_args is not None else (None, None))
+        corpus = Corpus(self.vault, scope)
+        terms = private_terms(environ)
+        security = []
+        remaining = 0
 
-        def safe(value):
-            return "[redacted]" if _unsafe(value, terms) else value
+        def inspect(name, text):
+            if is_unsafe(name, terms) or is_unsafe(text, terms):
+                security.append("[redacted]: secret or private content")
 
-        security, errors, dangling, cycles = [], [], [], []
-        wiki = self.vault / "wiki"
-        # Local project and bot names are allowed until an episode enters the vault.
-        for base, restricted in ((self.vault, terms), (self._episodes, ())):
-            for path in _markdown(base):
-                name = path.relative_to(base).as_posix()
-                try:
-                    if not path.resolve().is_relative_to(base.resolve()):
-                        raise ValueError("outside library")
-                    if _unsafe(path.read_text(encoding="utf-8-sig"), restricted) or _unsafe(name, restricted):
-                        security.append(f"{safe(name)}: sensitive content")
-                except (OSError, ValueError, RuntimeError):
-                    security.append(f"{safe(name)}: unreadable")
-        for directory in (self._episodes, self._raw):
-            if directory.exists() and not directory.is_dir():
-                errors.append("invalid episode directory")
-                continue
-            records, links = load_episodes(directory, errors=errors)
-            dangling.extend({k: safe(v) for k, v in link.items()} for link in links)
-            cycles.extend([safe(key) for key in cycle] for cycle in supersedes_cycles(records))
-        lint = LintResult(False, False)
-        if self.engine is not None and wiki.is_dir():
-            lint = self.engine.lint(self.vault, strict=strict)
-        lint_ok = not lint.available or (lint.healthy and (not strict or lint.strict_passed is not False))
-        details = asdict(lint)
-        # Upstream diagnostics can quote arbitrary source fragments.
-        if security:
-            details.update(raw=None, issues=(), error="diagnostics redacted" if lint.error else None)
-        return {"ok": not (security or errors or dangling or cycles) and lint_ok,
-                "security_errors": security, "episode_errors": [safe(e) for e in errors],
-                "dangling_supersedes": dangling, "supersedes_cycles": cycles, "lint": details}
+        if scope is None:
+            for base in (self.vault, self.legacy):
+                errors = []
+                paths = list(walk_files(base, errors, markdown_only=base == self.legacy))
+                if base == self.legacy:
+                    remaining = self._remaining(corpus, paths)
+                security.extend(["[redacted]: unsafe path"] * len(errors))
+                for path in paths:
+                    try:
+                        inspect(path.relative_to(base).as_posix(), path.read_text(encoding="utf-8-sig"))
+                    except (OSError, ValueError):
+                        security.append("[redacted]: unreadable")
+        else:
+            for note in corpus.notes.values():
+                inspect(note.path, note.text)
+        native = self.native.lint_corpus(corpus, strict)
+        lint = native
+        name = self.native.status().name
+        if scope is None and not security and self.engine is not self.native:
+            status = self.engine.status()
+            if status.available:
+                upstream = self.engine.lint(self.vault, strict=strict)
+                if upstream.available:
+                    lint, name = upstream, status.name
+        def diagnostics_for(result):
+            details = asdict(result)
+            if security or is_unsafe(json.dumps(details, ensure_ascii=False), terms):
+                details.update(raw=None, issues=(), error="diagnostics redacted")
+            return details
+
+        diagnostics = _diagnostics(corpus, terms)
+        passed = all(report.healthy and (not strict or report.strict_passed is not False) for report in (native, lint))
+        return {"ok": passed and not security and not any(diagnostics.values()), "checked": len(corpus.notes),
+                "authorization": receipt, "security_errors": security, "engine": name,
+                "lint": diagnostics_for(lint), "native_lint": diagnostics_for(native),
+                "legacy_episodes_remaining": remaining,
+                "warnings": ["Legacy episodes remain. Run migrate-legacy."] if remaining else [], **diagnostics}

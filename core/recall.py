@@ -1,50 +1,18 @@
-"""Scan shared episodes locally. The index is disposable and built in memory."""
+"""Manage and search a local OKF vault."""
 import argparse
 import json
 from pathlib import Path
-import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
-from core.capsule import check_secrets, episode_scope, load_episodes, supersedes_cycles
 from core.context_guard import BoundaryError, authorize_cross_scope
 from core.session_scope import context_role, current_scope
 
 
-FIELDS = "id date project status superseded_by commit_sha summary anchors".split()
-
-
 class RecallAccessError(ValueError):
     """The requested recall is outside the active context boundary."""
-
-
-def query_terms(query):
-    terms = set(re.findall(r"[a-z0-9][a-z0-9_.-]*", query.casefold()))
-    for chunk in re.findall(r"[\u4e00-\u9fff]+", query):
-        if len(chunk) <= 6:
-            terms.add(chunk)
-        terms.update(chunk[i:i + 2] for i in range(len(chunk) - 1))
-    return terms
-
-
-def score(record, terms):
-    title = " ".join([record["id"], record["summary"], *record["anchors"]]).casefold()
-    detail = " ".join([record["project"], record["body"], record["commit_sha"]]).casefold()
-    return sum(3 * (term in title) + (term in detail) for term in terms)
-
-
-def format_row(row):
-    fields = []
-    for key, value in row.items():
-        if isinstance(value, list):
-            value = ", ".join(value)
-        value = " ".join(value.split())
-        if key == "superseded_by" and value:
-            value = f"{key}={value}"
-        fields.append(value)
-    return " | ".join(fields)
 
 
 def resolve_access(args, *, environ=None):
@@ -100,102 +68,92 @@ def resolve_access(args, *, environ=None):
     return None if requested in ("all", "global", "*") else requested, receipt
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=lambda value: Path(value).expanduser(), default=ROOT)
-    parser.add_argument("action", choices=["list", "show", "check"], nargs="?", default="list")
-    parser.add_argument("id", nargs="?")
-    parser.add_argument("--project")
-    parser.add_argument("--prefer-project")
-    parser.add_argument("--scope", "--context-scope", dest="scope",
-                        help="memory scope, 'current', or 'all'")
-    parser.add_argument("--role", "--context-role", choices=("main", "child"),
-                        help="host context role; child defaults to current scope")
+def _access_flags(parser):
+    parser.add_argument("--scope", "--context-scope", dest="scope")
+    parser.add_argument("--role", "--context-role", choices=("main", "child"))
     parser.add_argument("--allow-cross-scope", "--authorize-cross-scope", "--cross-scope",
-                        "--authorize", dest="allow_cross_scope",
-                        action="store_true", help="authorize a child to read another scope")
+                        "--authorize", dest="allow_cross_scope", action="store_true")
     parser.add_argument("--requirement", "--requirement-id")
     parser.add_argument("--workspace")
     parser.add_argument("--repo", "--repository", dest="repo")
     parser.add_argument("--expected-branch")
     parser.add_argument("--expected-commit", "--expected-head", dest="expected_commit")
-    parser.add_argument("--query", default="")
-    parser.add_argument("--limit", type=int, default=50)
-    parser.add_argument("--json", action="store_true")
+
+
+def main(argv=None, *, engine=None):
+    from core.memory_service import MemoryService
+
+    common = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS, allow_abbrev=False)
+    common.add_argument("--root", type=lambda v: Path(v).expanduser())
+    common.add_argument("--vault", type=lambda v: Path(v).expanduser())
+    common.add_argument("--json", action="store_true")
+    parser = argparse.ArgumentParser(description=__doc__, parents=[common], allow_abbrev=False)
+    commands = parser.add_subparsers(dest="action", required=True)
+
+    def action(name):
+        return commands.add_parser(name, parents=[common], allow_abbrev=False)
+
+    action("init").add_argument("--force", action="store_true")
+    action("status").add_argument("--check-upstream", action="store_true")
+    for name in ("query", "list"):
+        query = action(name)
+        _access_flags(query)
+        query.add_argument("query_text", nargs="?", default="")
+        query.add_argument("--query")
+        query.add_argument("--limit", type=int, default=10 if name == "query" else sys.maxsize)
+        query.add_argument("--expand-hops", type=int, choices=(0, 1), default=1)
+        query.add_argument("--include-raw", action="store_true", default=name == "list")
+        query.add_argument("--project")
+        query.add_argument("--prefer-project")
+    show = action("show")
+    _access_flags(show)
+    show.add_argument("target")
+    check = action("check")
+    _access_flags(check)
+    check.add_argument("--strict", action="store_true")
+    if engine is None:
+        migrate = action("migrate-legacy")
+        migrate.add_argument("--legacy-dir", type=Path)
+        migrate.add_argument("--dry-run", action="store_true")
+        migrate.add_argument("--force", action="store_true")
+    argv = list(sys.argv[1:] if argv is None else argv)
+    _, rest = common.parse_known_args(argv)
+    if not rest or (rest[0].startswith("-") and rest[0] not in ("-h", "--help")):
+        argv.insert(0, "list")
     args = parser.parse_args(argv)
-    if (args.action == "show") != bool(args.id) or args.limit < 1:
-        parser.error("show requires one id, list/check take none, limit must be positive")
+    service = MemoryService(getattr(args, "root", ROOT), getattr(args, "vault", None), engine)
+    failed = False
     try:
-        selected_scope, receipt = resolve_access(args)
+        if args.action == "init":
+            result = service.init(force=args.force)
+        elif args.action == "status":
+            result = service.status(check_upstream=args.check_upstream)
+        elif args.action in ("query", "list"):
+            if args.limit < 1:
+                parser.error("--limit must be positive")
+            result = service.query(args.query if args.query is not None else args.query_text,
+                                   access_args=args, limit=args.limit, expand_hops=args.expand_hops,
+                                   include_raw=args.include_raw, project=args.project, prefer_project=args.prefer_project)
+        elif args.action == "check":
+            result = service.check(strict=args.strict, access_args=args)
+            failed = not result["ok"]
+        elif args.action == "show":
+            result = service.show(args.target, access_args=args)
+        else:
+            result = service.migrate_legacy_episodes(legacy_dir=args.legacy_dir, dry_run=args.dry_run, force=args.force)
+            failed = bool(result["rejected"])
     except RecallAccessError as exc:
         parser.error(str(exc))
-
-    directory = args.root / "memory" / "episodes"
-    if not directory.is_dir():
-        parser.error("missing memory/episodes")
-    errors = []
-    episodes, dangling = load_episodes(directory, errors=errors)
-    if selected_scope is not None:
-        episodes = [r for r in episodes if episode_scope(r) == selected_scope]
-        visible_ids = {r["id"] for r in episodes}
-        for record in episodes:
-            record["superseded_by"] = [item for item in record["superseded_by"]
-                                        if item in visible_ids]
-        dangling = [link for link in dangling
-                     if any(r["id"] == link["id"] for r in episodes)]
-    links = {"dangling_supersedes": dangling}
-    if receipt:
-        links["authorization"] = receipt
-    if args.action == "check" or (args.action == "list" and args.json):
-        links["supersedes_cycles"] = supersedes_cycles(episodes)
-    if args.action == "check":
-        for record in episodes:
-            hits = check_secrets(record["text"])
-            if hits:
-                name = record["path"].relative_to(directory).as_posix()
-                if check_secrets(name):
-                    name = "[redacted]"
-                errors.append(f"{name}: secret detected: " + ", ".join(hits))
-        report = {"checked": len(episodes), "errors": errors, **links}
-        print(json.dumps(report, ensure_ascii=False))
-        return int(bool(errors or any(links.values())))
-    if errors:
-        print("unreadable or duplicate episodes:", *errors, sep="\n", file=sys.stderr)
-        return 1
-    if args.action == "show":
-        for record in episodes:
-            if record["id"] == args.id:
-                if args.json:
-                    print(json.dumps({k: v for k, v in record.items() if k not in ("text", "path")},
-                                     ensure_ascii=False))
-                    return 0
-                if record["superseded_by"]:
-                    print("⚠ 已被替代 / superseded_by:", ", ".join(record["superseded_by"]))
-                print(record["text"], end="")
-                return 0
-        print("episode not found", file=sys.stderr)
-        return 1
-
-    terms = query_terms(args.query)
-    if args.project:
-        episodes = [r for r in episodes if r["project"] == args.project]
-
-    def rank(record):
-        relevance = score(record, terms)
-        preferred = record["project"] == args.prefer_project and (not terms or relevance > 0)
-        return relevance, preferred, record["date"]
-
-    episodes.sort(key=rank, reverse=True)
-    rows = [{key: record[key] for key in FIELDS} for record in episodes[:args.limit]]
-    if args.json:
-        print(json.dumps({"episodes": rows, **links}, ensure_ascii=False))
-    else:
-        for row in rows:
-            print(format_row(row))
-    return 0
+    except (OSError, ValueError, RuntimeError) as exc:
+        failed = True
+        result = {"error": "note unavailable" if args.action == "show" else type(exc).__name__}
+    print(json.dumps(result, ensure_ascii=False, indent=None if getattr(args, "json", False) else 2))
+    return int(failed)
 
 
 if __name__ == "__main__":
+    # Use the same exception class in the CLI and the application service.
+    from core.recall import main as run
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8")
-    raise SystemExit(main())
+    raise SystemExit(run())

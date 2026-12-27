@@ -41,6 +41,8 @@ def _hit(row):
     return KnowledgeHit(
         id=row["id"], title=row["title"], score=float(row["score"]), excerpt=row.get("excerpt") or "",
         path=row.get("rel_path") or row.get("path") or "", status=row.get("status") or "",
+        trust_tier=row.get("trust_tier") or "unverified", is_stale=bool(row.get("is_stale")),
+        scope=row.get("scope") or "", project=row.get("project") or "",
         graph_boost=float(row.get("graph_boost") or 0), via_edges=tuple(row.get("via_edges") or ()),
         untrusted=bool(row.get("untrusted")),
     )
@@ -63,12 +65,17 @@ class OkfKcEngine:
         return EngineStatus("okf_kc", all(commands.values()), version, commands, upstream)
 
     def query(self, vault_root: Path, query_text: str, *, limit: int = 10,
-              expand_hops: int = 1) -> KnowledgeQueryResult:
+              expand_hops: int = 1, include_raw: bool = False,
+              scope: str | None = None) -> KnowledgeQueryResult:
+        if scope is not None:
+            return KnowledgeQueryResult(False, query_text, error="native scope required")
         command = _command("vault-query")
         if not command:
             return KnowledgeQueryResult(False, query_text, error="vault-query unavailable")
         argv = [*command, "--vault", str(vault_root), "--limit", str(limit),
                 "--expand-hops", str(expand_hops), "--json"]
+        if include_raw:
+            argv.append("--include-raw")
         if query_text.startswith("-"):
             argv.append("--")  # Keep user input positional even when it resembles a flag.
         try:

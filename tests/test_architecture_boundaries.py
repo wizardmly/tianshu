@@ -9,7 +9,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 ALLOWED = {
     "core": ("core",),
-    "routing": ("core.capsule",),
+    "routing": ("core.security",),
     "adapters.orca": ("core", "adapters.orca"),
     "adapters.okf_kc": ("core", "adapters.okf_kc"),
 }
@@ -56,8 +56,8 @@ class ArchitectureTests(unittest.TestCase):
             ("core", "import json, adapters.orca as adapter"),
             ("core", "def f():\n    from routing import probe_models"),
             ("core", "import third_party"),
-            ("routing", "from core import capsule, ports"),
-            ("routing", "import core.capsule_extra"),
+            ("routing", "from core import security, ports"),
+            ("routing", "import core.security_extra"),
             ("adapters.orca", "from .. import okf_kc"),
             ("adapters.okf_kc", "from ..orca.export_episode import export"),
             ("adapters.okf_kc", "import scripts.vault_query"),
