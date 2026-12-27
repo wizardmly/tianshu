@@ -79,6 +79,8 @@ x-tianshu-item: 42
 容量淘汰另行处理。原始事件见 cache-review。
 ```
 
+新建知识页后，在 `wiki/index.md` 中添加指向 `patterns/cache-expiry.md` 的链接，或在根目录 `index.md` 中链接到 `wiki/patterns/cache-expiry.md`，以通过全局 `check --strict` 的孤立页检查。
+
 决定变更时追加新事件，注明旧事件 ID 和反转原因，绝不回写原始事件。知识页被替代时，可在旧页标记 `status: deprecated`，用 `superseded_by` 指向新页路径。看到替代提示后继续读新页，回查原始事件与提交。不要把检索排名或草稿当作核验结果。
 
 ## 原生 CLI
@@ -88,8 +90,9 @@ x-tianshu-item: 42
 | 命令（接在 `python -B core/recall.py` 后） | 用途 |
 | --- | --- |
 | `init [--force]` | 初始化 Vault。已有内容先备份，确认需要重建时才使用强制选项。 |
-| `status [--check-upstream]` | 查看引擎、库与可选上游状态。关注未编译事件 `uncompiled_episodes` 和旧目录余项 `legacy_episodes_remaining`。 |
-| `query "<线索>" [--limit N] [--expand-hops {0,1}] [--include-raw] [--project P] [--prefer-project P]` | 搜索知识页，兼容别名 `list`。可限制条数、展开一跳关联、纳入原始事件。`--project` 限定项目，`--prefer-project` 仅调整优先级。 |
+| `status [--check-upstream]` | 查看引擎、可见知识页与未编译事件 `uncompiled_episodes`。仅全局模式统计旧目录余项 `legacy_episodes_remaining` 并支持上游检查。 |
+| `query "<线索>" [--limit N] [--expand-hops {0,1}] [--include-raw] [--project P] [--prefer-project P]` | 默认仅搜 `wiki/`，最多返回 10 条。用 `--limit` 改变上限，`--include-raw` 纳入原始事件。`--project` 限定项目，`--prefer-project` 仅调整优先级。 |
+| `list [--query "<线索>"] [--limit N]` | 默认搜索 `wiki/` 和 `raw/`，不限条数。省略线索时列出全部可见记录，可用 `--limit` 限制条数。 |
 | `show <id_or_path>` | 按 ID 或路径读取原文，查看信任分级和 `superseded_by` 提示。 |
 | `check [--strict]` | 扫描凭据、本机路径和已配置私词，检查断链、环路并执行原生 OKF v0.3 Lint。可开启严格检查。 |
 | `migrate-legacy [--legacy-dir PATH] [--dry-run] [--force]` | 一次性迁移旧事件。可指定来源、预演或在确认后强制重导，始终保留源文件。 |
@@ -101,11 +104,13 @@ python -B core/recall.py show cache-review --json
 python -B core/recall.py check --strict
 ```
 
+全局体检会校验 `raw/` 附件的路径和文件名，将无法按 UTF-8 解码的非 Markdown 附件列入 `binary_assets`，不阻断检查。所有 Markdown 文件及 `wiki/` 下的文件均须使用 UTF-8。
+
 [跨月召回样例](recall-eval.jsonl)可用于抽查模糊问法。需要 PDF、PPTX、Word 提取、WebGL 图谱或官方插件时，可按需叠加 [knowledge-compiler 桥接](../adapters/okf_kc/README.md)。
 
 ### 子会话与跨范围读取
 
-查询、查看和体检均支持 `--json` 以及下列边界参数。主会话可全局召回。子会话直接调用核心时始终传 `--role child --scope current`，Orca 召回入口会自动注入这两个参数。限定范围时只使用当前授权范围内的证据，不能用全局知识页绕过隔离。
+状态、查询、查看和体检均支持 `--json` 以及下列边界参数。主会话可全局召回。子会话直接调用核心时始终传 `--role child --scope current`，Orca 召回入口会自动注入这两个参数。限定范围时只使用当前授权范围内的证据，不能用全局知识页绕过隔离。
 
 ```sh
 python -B core/recall.py query "缓存" --role child --scope current --include-raw

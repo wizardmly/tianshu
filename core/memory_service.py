@@ -52,8 +52,8 @@ def _diagnostics(corpus, terms):
 
 class MemoryService:
     def __init__(self, root, vault=None, engine: KnowledgeEnginePort | None = None):
-        self.root = Path(root).expanduser().absolute()
-        self.vault = default_vault_path(self.root, vault).absolute()
+        self.root = Path(root).expanduser().resolve()
+        self.vault = default_vault_path(self.root, vault).resolve()
         self.native = NativeOkfEngine()
         self.engine = engine if engine is not None else self.native
         self.legacy = self.root / "memory/episodes"
@@ -66,18 +66,30 @@ class MemoryService:
     def _remaining(self, corpus, paths):
         return sum("raw/episodes/" + p.relative_to(self.legacy).as_posix() not in corpus.notes for p in paths)
 
-    def status(self, *, check_upstream=False):
-        corpus = Corpus(self.vault)
+    def _legacy_files(self, errors):
+        return walk_files(self.root, errors, markdown_only=True, subdir="memory/episodes")
+
+    def status(self, check_upstream=False, *, access_args=None, environ=None):
+        scope, receipt = recall.resolve_access(access_args, environ=environ)
+        corpus = Corpus(self.vault, scope)
+        terms = private_terms(environ)
         native = self.native.status()
-        engine = self.engine.status(check_upstream=check_upstream)
+        upstream = None
+        remaining = None
+        if scope is None:
+            remaining = self._remaining(corpus, self._legacy_files([]))
+            if self.engine is not self.native:
+                upstream = self.engine.status(check_upstream=check_upstream)
+        engine = upstream if upstream and upstream.available else native
         return {
             "vault": str(self.vault), "vault_exists": self.vault.is_dir(), "okf_version": "0.3",
             "raw_episodes_total": sum(p.startswith("raw/episodes/") for p in corpus.notes),
             "wiki_notes_total": sum(not n.raw for n in corpus.notes.values()),
-            "uncompiled_episodes": _uncompiled(corpus),
-            "legacy_episodes_remaining": self._remaining(corpus, walk_files(self.legacy, [], markdown_only=True)),
-            "engine": asdict(engine if engine.available else native), "native_engine": asdict(native),
-            "upstream_engine": asdict(engine) if self.engine is not self.native else None,
+            "uncompiled_episodes": ["[redacted]" if is_unsafe(key, terms) else key for key in _uncompiled(corpus)],
+            "legacy_episodes_remaining": remaining,
+            "engine": asdict(engine), "native_engine": asdict(native),
+            "upstream_engine": asdict(upstream) if upstream else None,
+            "authorization": receipt,
         }
 
     def query(self, query_text, *, access_args, limit=10, expand_hops=1, include_raw=False, project=None,
@@ -117,13 +129,15 @@ class MemoryService:
         if prefer_project:
             rows.sort(key=lambda row: (row["score"], row["project"] == prefer_project), reverse=True)
         rows = rows[:limit]
+        selected = {key for row in rows for key in (row["id"], row["path"]) if key}
+        alerts = [asdict(a) for a in result.epistemic_alerts if a.source in selected or a.related in selected]
         episodes = [row for row in rows if row["path"].startswith("raw/")]
         wiki = [row for row in rows if not row["path"].startswith("raw/")]
         diagnostics = _diagnostics(corpus, private_terms(environ))
         diagnostics["episode_errors"].extend(corpus.unreadable)
         return {
             "query": query_text, "engine": name, "wiki_results": wiki, "episodes": episodes, "results": rows,
-            "epistemic_alerts": [asdict(a) for a in result.epistemic_alerts], "authorization": receipt,
+            "epistemic_alerts": alerts, "authorization": receipt,
             **diagnostics,
         }
 
@@ -150,7 +164,7 @@ class MemoryService:
                 "superseded_by": corpus.replacements()[note.path], "authorization": receipt, "untrusted": note.raw}
 
     def _write(self, relative, meta, body, *, overwrite, dry_run, terms, log_entry, actor):
-        target = safe_path(self.raw, relative)
+        target = safe_path(self.vault, f"raw/episodes/{relative}")
         if target.suffix.lower() != ".md" or target.is_dir():
             raise ValueError("invalid episode file")
         name = target.relative_to(self.vault).as_posix()
@@ -175,13 +189,14 @@ class MemoryService:
                            terms=private_terms(environ), log_entry=log_entry or "", actor=actor)
 
     def migrate_legacy_episodes(self, *, legacy_dir=None, dry_run=False, force=False, environ=None):
-        base = Path(legacy_dir or self.legacy).expanduser().absolute()
+        base = Path(legacy_dir).expanduser().resolve() if legacy_dir else self.legacy
         if base.is_relative_to(self.vault) or self.vault.is_relative_to(base):
             raise ValueError("legacy directory and vault must be disjoint")
         terms = private_terms(environ)
         report = {"migrated": [], "skipped": [], "rejected": [], "dry_run": dry_run}
         errors = []
-        for path in walk_files(base, errors, markdown_only=True):
+        paths = walk_files(base, errors, markdown_only=True) if legacy_dir else self._legacy_files(errors)
+        for path in paths:
             relative = path.relative_to(base)
             name = relative.as_posix()
             try:
@@ -201,12 +216,12 @@ class MemoryService:
         return report
 
     def check(self, *, strict=False, access_args=None, environ=None):
-        scope, receipt = (recall.resolve_access(access_args, environ=environ)
-                          if access_args is not None else (None, None))
+        scope, receipt = recall.resolve_access(access_args, environ=environ)
         corpus = Corpus(self.vault, scope)
         terms = private_terms(environ)
         security = []
-        remaining = 0
+        binary_assets = []
+        remaining = None
 
         def inspect(name, text):
             if is_unsafe(name, terms) or is_unsafe(text, terms):
@@ -215,14 +230,25 @@ class MemoryService:
         if scope is None:
             for base in (self.vault, self.legacy):
                 errors = []
-                paths = list(walk_files(base, errors, markdown_only=base == self.legacy))
                 if base == self.legacy:
+                    paths = list(self._legacy_files(errors))
                     remaining = self._remaining(corpus, paths)
+                else:
+                    paths = list(walk_files(base, errors))
                 security.extend(["[redacted]: unsafe path"] * len(errors))
                 for path in paths:
+                    name = path.relative_to(base).as_posix()
                     try:
-                        inspect(path.relative_to(base).as_posix(), path.read_text(encoding="utf-8-sig"))
-                    except (OSError, ValueError):
+                        inspect(name, path.read_text(encoding="utf-8-sig"))
+                    except UnicodeDecodeError:
+                        if base == self.vault and name.startswith("raw/") and path.suffix.lower() != ".md":
+                            if is_unsafe(name, terms):
+                                security.append("[redacted]: private asset name")
+                            else:
+                                binary_assets.append(name)
+                        else:
+                            security.append("[redacted]: unreadable")
+                    except OSError:
                         security.append("[redacted]: unreadable")
         else:
             for note in corpus.notes.values():
@@ -236,6 +262,7 @@ class MemoryService:
                 upstream = self.engine.lint(self.vault, strict=strict)
                 if upstream.available:
                     lint, name = upstream, status.name
+
         def diagnostics_for(result):
             details = asdict(result)
             if security or is_unsafe(json.dumps(details, ensure_ascii=False), terms):
@@ -247,5 +274,5 @@ class MemoryService:
         return {"ok": passed and not security and not any(diagnostics.values()), "checked": len(corpus.notes),
                 "authorization": receipt, "security_errors": security, "engine": name,
                 "lint": diagnostics_for(lint), "native_lint": diagnostics_for(native),
-                "legacy_episodes_remaining": remaining,
+                "legacy_episodes_remaining": remaining, "binary_assets": binary_assets,
                 "warnings": ["Legacy episodes remain. Run migrate-legacy."] if remaining else [], **diagnostics}

@@ -94,7 +94,9 @@ def main(argv=None, *, engine=None):
         return commands.add_parser(name, parents=[common], allow_abbrev=False)
 
     action("init").add_argument("--force", action="store_true")
-    action("status").add_argument("--check-upstream", action="store_true")
+    status = action("status")
+    _access_flags(status)
+    status.add_argument("--check-upstream", action="store_true")
     for name in ("query", "list"):
         query = action(name)
         _access_flags(query)
@@ -127,7 +129,7 @@ def main(argv=None, *, engine=None):
         if args.action == "init":
             result = service.init(force=args.force)
         elif args.action == "status":
-            result = service.status(check_upstream=args.check_upstream)
+            result = service.status(check_upstream=args.check_upstream, access_args=args)
         elif args.action in ("query", "list"):
             if args.limit < 1:
                 parser.error("--limit must be positive")

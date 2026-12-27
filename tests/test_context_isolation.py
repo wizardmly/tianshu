@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from adapters.orca import recall as orca_recall
 from adapters.orca.context import host_context, recall_arguments
 from core import recall
 from core.memory_service import MemoryService
@@ -136,6 +137,34 @@ class ContextIsolationTests(unittest.TestCase):
             host_context({"AGENT_CORE_CONTEXT_ROLE": "child", "ORCA_CHAT_ID": "one"}),
             {"context_role": "child", "context_scope": "orca_chat_id:one"},
         )
+
+    def test_status_is_subject_to_child_access_controls(self):
+        child = {"AGENT_CORE_CONTEXT_ROLE": "child", "ORCA_CHAT_ID": "one"}
+        status, payload, _ = self.run_recall(["status", "--json", "--role", "main", "--scope", "current"], child)
+        self.assertEqual(status, 0)
+        self.assertEqual(payload["raw_episodes_total"], 1)
+        self.assertEqual(payload["uncompiled_episodes"], ["one"])
+        with self.assertRaises(SystemExit):
+            self.run_recall(["status", "--scope", "all", "--json"], child)
+
+    def test_orca_defaults_respect_commands_aliases_values_and_separator(self):
+        child = {"AGENT_CORE_CONTEXT_ROLE": "child"}
+        flags = ["--role", "child", "--scope", "current"]
+        for action in ("status", "query", "list", "show", "check"):
+            self.assertEqual(recall_arguments([action], child), [action, *flags])
+        for args in ([], ["--query", "init"], ["--root", "init", "--json"], ["--vault=show"]):
+            self.assertEqual(recall_arguments(args, child), [*args, *flags])
+        for args in (["init"], ["--root", "show", "init", "--force"], ["--json", "--vault=v", "migrate-legacy"],
+                     ["query", "--scope=target", "--role=child"],
+                     ["list", "--context-role", "child", "--context-scope", "target"],
+                     ["show", "id", "--context-role=child", "--context-scope=target"]):
+            self.assertEqual(recall_arguments(args, child), args)
+        args = ["query", "--", "--context-scope=literal"]
+        expected = ["query", *flags, "--", "--context-scope=literal"]
+        self.assertEqual(recall_arguments(args, child), expected)
+        with patch.dict(os.environ, child), patch.object(orca_recall, "recall_main") as main:
+            orca_recall.main(args)
+            main.assert_called_once_with(expected)
 
 
 if __name__ == "__main__":

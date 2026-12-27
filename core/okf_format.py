@@ -25,7 +25,7 @@ def split_frontmatter(text):
     start = re.match(r"---[ \t]*(?:\n|$)", text)
     if not start:
         return "", text
-    end = re.compile(r"^---[ \t]*(?:\n|$)", re.M).search(text, start.end(), MAX_HEADER + 16)
+    end = re.compile(r"^---[ \t]*(?:\n|$)", re.M).search(text, start.end(), start.end() + MAX_HEADER + 16)
     if not end:
         raise ValueError("unterminated or oversized frontmatter")
     header = text[start.end():end.start()]
@@ -128,10 +128,11 @@ def _list_item(line):
     return line == "-" or line.startswith("- ")
 
 
-def parse_frontmatter(yaml_text, *, strict=True):
+def parse_frontmatter(yaml_text):
     """Read a mapping. Security and structural checks also apply to legacy data."""
     _bounded(yaml_text)
     lines = yaml_text.split("\n")
+    starts = [0, *(m.end() for m in re.finditer("\n", yaml_text))]
     if any(re.match(r" *\t", line) for line in lines):
         raise ValueError("tab indentation")
     pos = 0
@@ -159,7 +160,7 @@ def parse_frontmatter(yaml_text, *, strict=True):
             if sequence:
                 raw = line[1:].lstrip()
                 # Treat a compact "- id: ..." as the first indented mapping entry.
-                if re.match(r"""(?:[\w.<-]+|'[^']+'|"[^"]+")\s*:(?:\s|$)""", raw):
+                if re.match(r"""(?:[\w.<-]+|'(?:[^']|'')+'|"(?:[^"\\]|\\.)+")\s*:(?:\s|$)""", raw):
                     pos -= 1
                     offset = indent + len(line) - len(raw)
                     lines[pos] = " " * offset + raw
@@ -185,14 +186,20 @@ def parse_frontmatter(yaml_text, *, strict=True):
                 if raw.startswith(">"):
                     value = re.sub(r"(?<!\n)\n(?!\n)", " ", value)
             else:
-                # A flow collection may continue across indented lines. Consume
-                # only the lines covered by the matched closing delimiter.
-                if raw.startswith(("[", "{")) and not raw.endswith("]" if raw[0] == "[" else "}"):
-                    raw = "\n".join([raw, *lines[pos:]])
-                cursor = _Flow(raw)
-                value = cursor.value(depth + 1)
-                pos += raw.count("\n", 0, cursor.pos)
-                tail = raw[cursor.pos:].partition("\n")[0].strip()
+                # Parse collections directly in the bounded header. Only the flow
+                # cursor knows which closing bracket belongs to this value.
+                if raw.startswith(("[", "{")):
+                    cursor = _Flow(yaml_text)
+                    start = starts[pos - 1] + len(lines[pos - 1].rstrip()) - len(raw)
+                    cursor.pos = start
+                    value = cursor.value(depth + 1)
+                    pos += yaml_text.count("\n", start, cursor.pos)
+                    end = starts[pos] if pos < len(starts) else len(yaml_text)
+                    tail = yaml_text[cursor.pos:end].strip()
+                else:
+                    cursor = _Flow(raw)
+                    value = cursor.value(depth + 1)
+                    tail = raw[cursor.pos:].strip()
                 if tail and not tail.startswith("#"):
                     raise ValueError("trailing scalar data")
             if sequence:
@@ -258,7 +265,7 @@ def parse_raw_episode(path_or_text):
     record["session_scope"] = record["context_scope"]
     record["id"] = str(record["id"] or (path.stem if path else ""))
     record["project"] = record["project"] or (path.parent.name if path else "")
-    record["number"] = str(record["number"])
+    record["number"] = "" if record["number"] is None else str(record["number"])
     first = next((line.strip("# ") for line in body.splitlines() if line.strip()), "")
     record["summary"] = fm.get("description") or fm.get("summary") or first[:180] or record["id"]
     day = path and re.match(r"\d{4}-\d\d-\d\d", path.stem)
@@ -288,7 +295,7 @@ def render_raw_episode(meta, body, *, actor="tianshu/native-okf"):
             value = value or meta.get("session_scope")
         if suffix == "item-status" and meta.get("type") != "raw-episode":
             value = value or meta.get("status")
-        if value or value == 0:
+        if value or (value == 0 and not isinstance(value, bool)):
             data[key] = as_list(value) if suffix == "anchors" else value
     if meta.get("sources"):
         data["sources"] = [{"resource": item} if isinstance(item, str) else item
@@ -393,7 +400,7 @@ def is_stale(fm, now=None):
 
 def validate_log_md(content):
     issues = []
-    if content.lstrip("\ufeff \n").startswith("---"):
+    if content.lstrip("\ufeff \t\r\n").startswith("---"):
         issues.append("error: log.md must not contain frontmatter")
     previous = None
     for heading in re.findall(r"^##(?:[ \t]+(.*))?$", content, re.M):
@@ -413,10 +420,10 @@ def prose(body):
     fence = ""
     for line in body.splitlines():
         if fence:
-            if re.fullmatch(r" *" + fence[0] + "{" + str(len(fence)) + r",}\s*", line):
+            if re.fullmatch(r" {0,3}" + fence[0] + "{" + str(len(fence)) + r",}\s*", line):
                 fence = ""
-        elif match := re.match(r" {0,3}(`{3,}|~{3,})", line):
-            fence = match[1]
+        elif match := re.match(r" {0,3}(?:(`{3,})[^`]*$|(~{3,}))", line):
+            fence = match[1] or match[2]
         else:
             yield re.sub(r"(`+).*?\1", "", line)
 
@@ -433,7 +440,7 @@ def local_reference(source, reference):
     return posixpath.normpath(path[1:] if path.startswith("/") else posixpath.join(posixpath.dirname(source), path))
 
 
-def validate_okf_concept(content, *, vault_root=None, file_path=None, okf_version="0.3", now=None):
+def validate_okf_concept(content, *, vault_root=None, file_path=None, now=None):
     try:
         header, body = split_frontmatter(content)
         fm = parse_frontmatter(header)

@@ -169,9 +169,9 @@ def export(item, args):
     service = MemoryService(args.root, args.vault)
     errors = []
     previous = []
-    for path in walk_files(service.raw, errors, markdown_only=True):
+    for path in walk_files(service.vault, errors, markdown_only=True, subdir="raw/episodes"):
         record = parse_raw_episode(path)
-        if record.get("x-tianshu-id") == episode_id:
+        if record["id"] == episode_id:
             previous.append((path.relative_to(service.raw), record))
     if errors or len(previous) > 1:
         raise ValueError("unsafe or ambiguous episode destination")

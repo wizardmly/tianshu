@@ -287,3 +287,14 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(result[0]["action"], "written")
         self.assertIn("secret", result[1]["error"])
         self.assertEqual(len(list(self.raw.rglob("*.md"))), 1)
+
+    def test_nested_handwritten_id_is_reused(self):
+        nested = self.raw / "demo/archive/handwritten.md"
+        nested.parent.mkdir(parents=True)
+        nested.write_text("---\nid: orca-bot-a-7\nproject: demo\n---\nold", encoding="utf8")
+        result = self.single()
+        self.assertEqual(result["action"], "skipped")
+        self.assertEqual(self.root / result["path"], nested)
+        self.assertEqual(self.single("--force")["action"], "written")
+        self.assertEqual(parse_raw_episode(nested)["x-tianshu-id"], "orca-bot-a-7")
+        self.assertEqual(list(self.raw.rglob("*.md")), [nested])

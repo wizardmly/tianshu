@@ -102,7 +102,7 @@ class Corpus:
     """Path-keyed notes with a single, scope-local namespace for links and IDs."""
 
     def __init__(self, vault_root, scope=None, include_raw=True):
-        self.root = Path(vault_root).absolute()
+        self.root = Path(vault_root).expanduser().resolve()
         self.scope = scope
         self.notes = {}
         self.names = defaultdict(set)
@@ -126,7 +126,7 @@ class Corpus:
 
     def _read(self, folder):
         errors = []
-        for path in walk_files(self.root / folder, errors, markdown_only=True):
+        for path in walk_files(self.root, errors, markdown_only=True, subdir=folder):
             name = path.relative_to(self.root).as_posix()
             try:
                 if path.name.lower() in _RESERVED:
@@ -278,12 +278,13 @@ class NativeOkfEngine:
         if expand_hops and not listing:
             degree = Counter(p for a, _, b in corpus.edges for p in (a, b))
             for source, kind, target in sorted(corpus.edges):
+                # Boost in both directions, but preserve the assertion's direction.
+                if kind in ("SUPERSEDES", "CONTRADICTS") and (source in scores or target in scores):
+                    alerts.append(EpistemicAlert(kind, notes[source].id, notes[target].id, notes[target].status))
                 for seed, neighbor in ((source, target), (target, source)):
                     if seed not in scores or seed == neighbor:
                         continue
                     other = notes[neighbor]
-                    if kind in ("SUPERSEDES", "CONTRADICTS"):
-                        alerts.append(EpistemicAlert(kind, notes[seed].id, other.id, other.status))
                     replacement = kind == "SUPERSEDES" and seed == target and other.status in ("stable", "draft")
                     factor = 1.25 if replacement else 0.3 * other.multiplier() / sqrt(degree[seed])
                     boosts[neighbor] += scores[seed] * factor
@@ -324,9 +325,11 @@ class NativeOkfEngine:
             for issue in validate_okf_concept(note.text, vault_root=root, file_path=path):
                 issues.append(f"{issue}: {path}")
             _lint_links(corpus, path, note.body, inbound, issues)
-        for path, note in corpus.notes.items():
-            if not note.raw and path not in inbound and Path(path).name != "skill-impact.md":
-                issues.append(f"warning: orphan note: {path}")
+        # Only a global scan has the navigation indexes and all inbound links.
+        if corpus.scope is None:
+            for path, note in corpus.notes.items():
+                if not note.raw and path not in inbound and Path(path).name != "skill-impact.md":
+                    issues.append(f"warning: orphan note: {path}")
         if corpus.dangling:
             issues.append("error: dangling supersedes reference")
         if corpus.cycles():

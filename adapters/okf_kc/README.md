@@ -48,12 +48,12 @@ python -B adapters/okf_kc/cli.py show "<ID或路径>" --json
 python -B adapters/okf_kc/cli.py check --strict --json
 ```
 
-- `status` 加 `--check-upstream` 可查看上游状态。
+- 全局模式下，`status` 加 `--check-upstream` 可查看上游状态。
 - `show` 用于核对原文、信任分级与替代关系。
 - `query` 可加 `--include-raw` 纳入原始证据。`--project` 限定项目，`--prefer-project` 仅优先指定项目。
 - 主会话默认可查全局知识页。受限子会话和指定单个 scope 的查询须遵循范围限制，不能借助全局知识页读取其他范围的内容。
 - 子会话使用 `--role child --scope current`。跨会话读取须先获得明确授权，再按[边界门禁](../../routing/policy.md)提供 `--scope`、`--allow-cross-scope`、`--requirement`、`--workspace`、`--repo`、`--expected-branch` 和 `--expected-commit`。
-- `check` 加 `--strict` 可执行严格检查。
+- `check` 加 `--strict` 可执行严格检查。全局检查仍校验 `raw/` 附件的路径和文件名，无法按 UTF-8 解码的非 Markdown 附件仅列入 `binary_assets`。所有 Markdown 文件和 `wiki/` 下的文件若无法按 UTF-8 解码，检查会失败。
 
 ## 跟进上游更新
 

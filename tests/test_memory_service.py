@@ -9,7 +9,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from core.security import SecretDetectedError, atomic_write
-from core.okf_format import dump_document, parse_raw_episode
+from core.okf_format import dump_document, init_vault, parse_raw_episode
 from core.memory_service import MemoryService, default_vault_path
 from core.ports import EngineStatus, EpistemicAlert, KnowledgeHit, KnowledgeQueryResult, LintResult
 from core.recall import RecallAccessError
@@ -38,11 +38,20 @@ class FakeEngine:
         return self.health
 
 
+def link_directory(link, target):
+    if os.name == "nt":
+        # Junctions work on Windows without developer mode or elevation.
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
 class MemoryTests(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()
         self.vault = self.root / "vault"
         self.raw = self.vault / "raw" / "episodes"
         self.wiki = self.vault / "wiki"
@@ -261,3 +270,116 @@ class MemoryTests(unittest.TestCase):
         nested.mkdir(parents=True)
         (nested / "page.md").write_text(credential, encoding="utf-8")
         self.assertEqual(len(self.service.check()["security_errors"]), 3)
+
+    def test_linked_ancestor_allows_init_write_query_and_strict_check(self):
+        mount, actual = self.root / "mount", self.root / "actual"
+        actual.mkdir()
+        link_directory(mount, actual)
+        vault = mount / "space/vault"
+        init_vault(vault)
+        service = MemoryService(mount, vault)
+        service.write_raw_episode("demo", "item.md", {}, "evidence")
+        self.assertTrue((actual / "space/vault/raw/episodes/demo/item.md").is_file())
+        result = service.query("evidence", include_raw=True, access_args=None, environ={})
+        self.assertEqual([row["id"] for row in result["episodes"]], ["item"])
+        self.assertTrue(service.check(strict=True, environ={})["ok"])
+
+    def test_vault_subtree_link_cannot_become_a_trusted_root(self):
+        self.vault.mkdir()
+        outside = self.root / "outside"
+        atomic_write(outside / "episodes/hidden.md", dump_document({"id": "hidden"}, "evidence"))
+        link_directory(self.vault / "raw", outside)
+        service = MemoryService(self.root, self.vault)
+        with self.assertRaises(ValueError):
+            service.init()
+        with self.assertRaises(ValueError):
+            service.write_raw_episode("demo", "item.md", {}, "data", dry_run=True)
+        result = service.query("evidence", include_raw=True, access_args=None, environ={})
+        self.assertFalse(result["results"])
+        self.assertTrue(service.check(environ={})["security_errors"])
+        self.assertFalse((outside / "episodes/demo").exists())
+
+    def test_scoped_status_hides_foreign_ids_totals_and_private_terms(self):
+        private_id = uuid4().hex
+        self.episode(private_id)
+        self.episode("visible")
+        self.episode("hidden", scope="other")
+        atomic_write(self.wiki / "other.md", dump_document({"type": "note", "x-tianshu-scope": "other"}, "visible"))
+        atomic_write(self.episodes / "legacy.md", "legacy")
+        env = {"AGENT_CORE_PRIVATE_TERMS": private_id.upper()}
+        for args, host in ((None, CHILD), (Namespace(scope="local"), {})):
+            report = self.service.status(check_upstream=True, access_args=args, environ={**host, **env})
+            self.assertNotIn(private_id, str(report))
+            self.assertNotIn("hidden", str(report))
+            self.assertCountEqual(report["uncompiled_episodes"], ["visible", "[redacted]"])
+            self.assertEqual((report["raw_episodes_total"], report["wiki_notes_total"]), (2, 0))
+            self.assertIsNone(report["legacy_episodes_remaining"])
+            self.assertIsNone(report["upstream_engine"])
+            self.assertFalse(self.engine.calls)
+        self.assertNotIn(private_id, str(self.service.status(environ=env)))
+        self.assertEqual(self.engine.calls, [False])
+
+    def test_check_defaults_to_child_scope_without_explicit_arguments(self):
+        self.episode("one")
+        self.episode("two", scope="other")
+        atomic_write(self.episodes / "legacy.md", "sk-" + uuid4().hex)
+        result = self.service.check(environ=CHILD)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["checked"], 1)
+        self.assertFalse(self.engine.calls)
+        self.assertFalse(self.service.check(environ={})["ok"])
+        with self.assertRaises(RecallAccessError):
+            self.service.check(environ={"AGENT_CORE_CONTEXT_ROLE": "child"})
+
+    def test_scoped_strict_check_does_not_require_hidden_indexes(self):
+        service = MemoryService(self.root, self.vault)
+        service.init()
+        atomic_write(self.wiki / "sample.md", dump_document({"type": "concept", "x-tianshu-scope": "local"}, "sample"))
+        for name, prefix in (("index.md", "wiki/"), ("wiki/index.md", "")):
+            with (self.vault / name).open("a", encoding="utf8") as stream:
+                stream.write(f"\n- [sample]({prefix}sample.md)\n")
+        for env in ({}, CHILD):
+            report = service.check(strict=True, access_args=Namespace(), environ=env)
+            self.assertTrue(report["ok"], report)
+            self.assertTrue(report["lint"]["strict_passed"])
+
+    def test_binary_raw_assets_keep_lint_and_enforce_filename_privacy(self):
+        self.service.init()
+        self.engine.health = LintResult(True, True, True, raw={"message": "diagnostic"})
+        private = uuid4().hex
+        asset = self.vault / "raw" / (private + ".pdf")
+        asset.write_bytes(b"\xff\xfe")
+        report = self.service.check(strict=True, environ={})
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["binary_assets"], [f"raw/{private}.pdf"])
+        self.assertEqual(report["lint"]["raw"], self.engine.health.raw)
+        report = self.service.check(environ={"AGENT_CORE_PRIVATE_TERMS": private})
+        self.assertFalse(report["ok"])
+        self.assertTrue(report["security_errors"])
+        self.assertNotIn(private, str(report))
+        self.assertIsNone(report["lint"]["raw"])
+
+    def test_invalid_utf8_in_markdown_or_wiki_still_blocks(self):
+        self.service.init()
+        for name in ("raw/bad.MD", "wiki/bad.pdf", "wiki/bad.md"):
+            with self.subTest(name=name):
+                path = self.vault / name
+                path.write_bytes(b"\xff")
+                report = self.service.check(environ={})
+                self.assertFalse(report["ok"])
+                self.assertIn("unreadable", str(report["security_errors"]))
+                self.assertEqual(report["lint"]["error"], "diagnostics redacted")
+                self.assertFalse(self.engine.calls)
+                path.unlink()
+
+    def test_external_alerts_follow_final_project_and_limit_by_id_or_path(self):
+        self.service.init()
+        rows = (self.engine.hit, KnowledgeHit("omit", "skip", 1, "", "wiki/skip.md", project="other"),
+                KnowledgeHit("last", "last", 1, "", "wiki/last.md", project="demo"))
+        alerts = (self.engine.alert, EpistemicAlert("SUPERSEDES", "outside", self.engine.hit.path),
+                  EpistemicAlert("SUPERSEDES", "omit", "outside"), EpistemicAlert("CONTRADICTS", "last", "other"))
+        with patch.object(self.engine, "query", return_value=KnowledgeQueryResult(True, "q", rows, alerts)):
+            report = self.service.query("q", access_args=None, project="demo", limit=1, environ={})
+            self.assertEqual(report["epistemic_alerts"], [asdict(a) for a in alerts[:2]])
+            report = self.service.query("q", access_args=None, project="none", environ={})
+            self.assertFalse(report["epistemic_alerts"])

@@ -376,3 +376,68 @@ tags:
         self.assertIs(report["is_healthy"], True, report)
         self.assertIs(report["strict_passed"], True, report)
         self.assertEqual(proc.returncode, 0)
+
+    def test_epistemic_alerts_report_directed_edges_once_for_either_hit(self):
+        self.service.init()
+        self.note("old", "retired shared", status="deprecated", superseded_by="/wiki/concepts/new.md")
+        self.note("new", "active shared", **{"x-kc-supersedes": ["/wiki/concepts/old.md"],
+                                            "x-kc-contradicts": ["/wiki/concepts/old.md"]})
+        for q in ("retired", "active", "shared"):
+            with self.subTest(query=q):
+                alerts = self.engine.query(self.vault, q).epistemic_alerts
+                self.assertCountEqual([(a.type, a.source, a.related, a.related_status) for a in alerts],
+                                      [("SUPERSEDES", "new", "old", "deprecated"),
+                                       ("CONTRADICTS", "new", "old", "deprecated")])
+
+    def test_inline_triple_ticks_do_not_hide_subsequent_links(self):
+        self.service.init()
+        self.note("test", "```[[inline]]```\n[[broken]]\n~~~text\n    ~~~\n[[in-code]]\n   ~~~\n")
+        issues = self.engine.lint(self.vault).issues
+        self.assertEqual(sum("broken link" in issue for issue in issues), 1, issues)
+        self.note("test", "```lang\n    ```\n[[in-code]]\n   ```\n")
+        self.assertTrue(self.engine.lint(self.vault).healthy)
+
+    def test_migration_omits_null_item_and_boolean_false_but_preserves_zero(self):
+        self.path.write_text("---\nnumber: null\nbot: false\n---\nbody", encoding="utf8")
+        self.assertEqual(parse_raw_episode(self.path)["number"], "")
+        self.service.migrate_legacy_episodes()
+        target = self.service.raw / self.path.relative_to(self.bank)
+        record = parse_raw_episode(target)
+        self.assertNotIn("x-tianshu-item", record)
+        self.assertNotIn("x-tianshu-bot", record)
+        for value in (0, False):
+            header, _ = split_frontmatter(render_raw_episode({"number": value}, "body"))
+            self.assertEqual("x-tianshu-item" in parse_frontmatter(header), value is not False)
+
+    def test_frontmatter_window_accounts_for_opening_delimiter_and_size(self):
+        header = "x: " + "a" * (16 * 1024 - 4) + "\n"
+        opening = "---" + " " * 64 + "\n"
+        self.assertEqual(split_frontmatter(opening + header + "---\nbody"), (header, "body"))
+        with self.assertRaises(ValueError):
+            split_frontmatter(opening + " " + header + "---\nbody")
+
+    def test_multiline_flow_nested_close_and_escaped_compact_keys(self):
+        data = parse_frontmatter("nested: [[a, b]\n  , [c]]\nmap: {a: {b: c}\n  , d: e}\nfollows: ok")
+        self.assertEqual(data, {"nested": [["a", "b"], ["c"]], "map": {"a": {"b": "c"}, "d": "e"},
+                                "follows": "ok"})
+        data = parse_frontmatter("rows:\n  - 'it''s': a\n  - \"a\\\"b\": b")
+        self.assertEqual(data["rows"], [{"it's": "a"}, {'a"b': "b"}])
+        for bad in ("nested: [[a]\n", "nested: {a: {b: c}\n", "nested: [[a]\n  }"):
+            with self.assertRaises(ValueError):
+                parse_frontmatter(bad)
+
+    def test_log_rejects_frontmatter_after_bom_tabs_and_crlf(self):
+        issues = validate_log_md("\ufeff \t\r\n---\r\ntitle: ignored\r\n---\r\n## 2026-01-01\r\n")
+        self.assertIn("frontmatter", str(issues))
+
+    def test_cli_query_and_list_defaults_match_guide(self):
+        self.service.init()
+        for number in range(11):
+            self.note(f"note{number}", "common")
+        self.service.write_raw_episode("demo", "event.md", {}, "common")
+        queried = json.loads(self.cli("query", "common", "--json"))
+        self.assertEqual(len(queried["wiki_results"]), 10)
+        self.assertFalse(queried["episodes"])
+        listed = json.loads(self.cli("list", "--query", "common", "--json"))
+        self.assertEqual(len(listed["results"]), 12)
+        self.assertEqual([row["id"] for row in listed["episodes"]], ["event"])

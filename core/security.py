@@ -100,51 +100,52 @@ _DEVICE = re.compile(r"(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³
 
 def safe_path(root, relative):
     """Validate a portable relative name before joining, even on POSIX."""
-    root = Path(root).absolute()
+    base = Path(root).expanduser().resolve()
     name = str(relative).replace("\\", "/")
     if PureWindowsPath(name).anchor:
         raise ValueError("absolute path")
-    target = root
+    target = base
     for part in name.split("/"):
         if (not part or part.endswith((".", " ")) or _DEVICE.fullmatch(part.split(".")[0].rstrip())
                 or re.search(r'[<>:"|?*\x00-\x1f]', part)):
             raise ValueError("invalid path component")
-        target /= part
-    # Reject links (including links resolving inside the tree) and Windows junctions.
-    for path in (target, *target.parents):
-        if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
-            raise ValueError("linked path")
-        if path != target and path.exists() and not path.is_dir():
+        if target.exists() and not target.is_dir():
             raise ValueError("invalid parent")
-    if target.resolve() != target:
+        target /= part
+        if target.is_symlink() or getattr(target, "is_junction", lambda: False)():
+            raise ValueError("linked path")
+    resolved = target.resolve()
+    if resolved != target or not resolved.is_relative_to(base):
         raise ValueError("path escaped root")
     return target
 
 
-def walk_files(root, errors, *, markdown_only=False):
-    """Do not descend through links. Report skipped paths without reading targets."""
-    root = Path(root).absolute()
+def walk_files(root, errors, *, markdown_only=False, subdir=None):
+    """Only the caller-selected root may traverse links, never a subtree within it."""
     try:
-        safe_path(root, "probe")
+        base = Path(root).expanduser().resolve()
+        directory = safe_path(base, subdir) if subdir is not None else base
+        if not directory.exists():
+            return
+        if not directory.is_dir():
+            raise ValueError("invalid directory")
     except (ValueError, OSError, RuntimeError):
         errors.append("invalid directory")
         return
-    if not root.exists():
-        return
-    for parent, dirs, files in os.walk(root, onerror=lambda _: errors.append("unreadable directory")):
+    for parent, dirs, files in os.walk(directory, onerror=lambda _: errors.append("unreadable directory")):
         dirs.sort()
         for part in [*dirs, *sorted(files)]:
-            directory = part in dirs
-            if not directory and markdown_only and not part.lower().endswith(".md"):
+            is_dir = part in dirs
+            if not is_dir and markdown_only and not part.lower().endswith(".md"):
                 continue
-            relative = (Path(parent) / part).relative_to(root)
+            relative = (Path(parent) / part).relative_to(base)
             try:
-                path = safe_path(root, relative)
-                if not directory:
+                path = safe_path(base, relative)
+                if not is_dir:
                     if not path.is_file():
                         raise ValueError("invalid file")
                     yield path
             except (ValueError, OSError, RuntimeError):
                 errors.append(f"{relative.as_posix()}: unsafe path")
-                if directory:
+                if is_dir:
                     dirs.remove(part)
