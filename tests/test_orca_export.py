@@ -47,6 +47,36 @@ class ExportTests(unittest.TestCase):
             run.assert_not_called()
         return result[0]
 
+    def test_no_vault_side_effects(self):
+        result = self.single()
+        self.assertEqual(set(result), {"action", "path"})
+        self.assertFalse((self.root / "memory" / "vault").exists())
+
+    def test_mirror_only_after_write(self):
+        vault = self.root / "memory" / "vault"
+        (vault / "raw").mkdir(parents=True)
+        self.assertNotIn("vault_raw_path", self.single("--dry-run"))
+        self.assertFalse((vault / "raw" / "episodes").exists())
+        result = self.single()
+        self.assertEqual(result["vault_raw_action"], "written")
+        mirror = vault / result["vault_raw_path"]
+        source = self.root / result["path"]
+        self.assertEqual(mirror, vault / "raw" / "episodes" / "demo" / source.name)
+        self.assertEqual(mirror.read_text(encoding="utf-8"), source.read_text(encoding="utf-8"))
+        mirror.write_text("keep", encoding="utf-8")
+        self.assertNotIn("vault_raw_action", self.single())
+        self.assertEqual(mirror.read_text(encoding="utf-8"), "keep")
+        self.assertEqual(self.single("--force")["vault_raw_action"], "written")
+        self.assertEqual(mirror.read_text(encoding="utf-8"), source.read_text(encoding="utf-8"))
+
+    def test_explicit_vault(self):
+        vault = self.root / "custom"
+        (vault / "raw").mkdir(parents=True)
+        with patch.dict(os.environ, HOME=str(self.root), USERPROFILE=str(self.root)):
+            result = self.single("--vault", "~/custom")
+        self.assertTrue((vault / result["vault_raw_path"]).is_file())
+        self.assertFalse((self.root / "memory" / "vault").exists())
+
     def test_show_and_force(self):
         result = self.single()
         path = self.root / result["path"]

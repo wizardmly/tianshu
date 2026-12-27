@@ -13,7 +13,8 @@ ROOT = Path(__file__).resolve().parents[2]
 if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
 from core.capsule import (PRIVATE_LOCATION, SecretDetectedError, check_secrets,
-                          redact_locations, write_capsule)
+                          redact_locations, serialize_capsule, write_capsule)
+from core.memory_service import mirror_episode_to_vault
 from core.session_scope import current_scope
 
 
@@ -217,7 +218,14 @@ def export(item, args):
     else:
         write_capsule(path, meta, "\n".join(lines), overwrite=args.force)
         action = "written"
-    return {"action": action, "path": path.relative_to(args.root).as_posix()}
+    result = {"action": action, "path": path.relative_to(args.root).as_posix()}
+    if action == "written":
+        vault = args.vault or args.root / "memory" / "vault"
+        mirrored = mirror_episode_to_vault(project, path.name, serialize_capsule(meta, "\n".join(lines)),
+                                           vault, overwrite=args.force)
+        if mirrored is not None:
+            result.update(vault_raw_path=mirrored["path"], vault_raw_action=mirrored["action"])
+    return result
 
 
 def main(argv=None):
@@ -227,6 +235,7 @@ def main(argv=None):
     source.add_argument("--from-list", type=Path)
     source.add_argument("--item", type=int)
     parser.add_argument("--project")
+    parser.add_argument("--vault", type=lambda v: Path(v).expanduser())
     parser.add_argument("--root", type=lambda value: Path(value).expanduser(), default=ROOT)
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
