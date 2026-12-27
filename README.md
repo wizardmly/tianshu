@@ -106,10 +106,13 @@ python -B ~/.agent-core/core/recall.py --query "<线索>"
 | [core/](core/) | 解析、凭据检测、原子写入和本地检索 |
 | [adapter-contract.md](adapter-contract.md) | 派发、续派、审批、导出与启动 |
 | [adapters/orca/](adapters/orca/README.md) | Bot 挂载、派发模板与单向导出 |
+| [adapters/okf_kc/](adapters/okf_kc/README.md) | OKF v0.3 + Knowledge Compiler 零魔改桥接 |
+
+天枢按 Clean Architecture 隔离依赖。`core/` 定义记忆端口和检索规则，`routing/` 独立负责路由。`adapters/orca/` 对接宿主，`adapters/okf_kc/` 对接知识库，两者只向内依赖核心，互不导入。
 
 ## 隐私与安全
 
-`.gitignore` 默认排除本机的 `routing/catalog.json`、`routing/bindings.json` 和 `memory/episodes/**/*.md`。快照可能含模型目录和代理端口，胶囊可能含项目细节。请勿强制添加这些文件，原始任务导出和凭据也应留在仓库外。
+`.gitignore` 默认排除本机的 `routing/catalog.json`、`routing/bindings.json`、`memory/episodes/**/*.md` 和整个 `memory/vault/`（含本地编译知识库与同步的原始胶囊）。快照可能含模型目录和代理端口，胶囊可能含项目细节。请勿强制添加这些文件，原始任务导出和凭据也应留在仓库外。
 
 跨机同步时，可用独立私有仓库管理记忆目录。共享前运行 `python -B core/recall.py check` 并人工复核内容和访问权限。检查器只能识别部分凭据。可在本机设置逗号分隔的 `AGENT_CORE_PRIVATE_TERMS`，让单测额外检查公开文件中的敏感词。
 

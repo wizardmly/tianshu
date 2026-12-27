@@ -34,3 +34,16 @@ artifacts: [reports/review.md]
 先用 `python -B core/recall.py --query "离线缓存" --prefer-project demo` 看索引，再用 `show <id>` 读全文并核实否定项。`show <id> --json` 返回正文、元数据和替代关系。中文按相邻两字检索，英文标识符单独匹配。有查询时按相关度排序，命中同分时优先当前项目。无查询时当前项目排在最前。默认列出前 50 条，可增大 `--limit`，只有 `--project` 主动限定项目。用 `recall-eval.jsonl` 抽查跨月问法，命中关键词后仍需核查证据。
 
 `python -B core/recall.py check` 检查可读性、重复 ID、悬空引用、循环替代与高置信凭据。Git SHA、UUID 和脱敏任务 ID 可保留。写入前仍需人工去除隐私、原始日志和未识别的凭据。异常断电若遗留同名隐藏 `.tmp`，确认没有写者后再清理。
+
+## 可选：接入 OKF v0.3 与 Knowledge Compiler
+
+`memory/episodes/` 是不可变的证据源。`memory/vault/` 是本地编译知识库，`raw/episodes/` 保存胶囊镜像，`wiki/` 存放编译页。纠正决定时追加胶囊，再同步证据。天枢通过 `vault/purpose.md` 注入规则，无需修改上游源码或 Skill。未安装上游时仍可用标准库检索胶囊。
+
+按[接入指南](../adapters/okf_kc/README.md)初始化后，在仓库根目录预演同步，核对后去掉 `--dry-run` 执行写入。
+
+```sh
+python -B adapters/okf_kc/cli.py status --json
+python -B adapters/okf_kc/cli.py sync-raw --dry-run --json
+python -B adapters/okf_kc/cli.py query "离线缓存" --expand-hops 1 --json
+python -B adapters/okf_kc/cli.py check --json
+```

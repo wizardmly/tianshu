@@ -10,3 +10,4 @@ routing/catalog.json
 routing/bindings.json
 memory/episodes/**/*.md
 !memory/episodes/.gitkeep
+memory/vault/

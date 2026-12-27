@@ -84,7 +84,11 @@ def private_terms():
 
 
 def runtime_file(path):
-    return path in LOCAL_DATA or (path.startswith("memory/episodes/") and path.endswith(".md"))
+    return (
+        path in LOCAL_DATA
+        or path.startswith("memory/vault/")
+        or (path.startswith("memory/episodes/") and path.endswith(".md"))
+    )
 
 
 def public_files():
@@ -193,6 +197,9 @@ class HardcodeBoundary(unittest.TestCase):
             (episodes / "project").mkdir(parents=True)
             (episodes / ".gitkeep").write_text("keep", encoding="utf-8")
             (episodes / "project/item.md").write_text("bot: PrivateOne\nmodel: other-" + "1.2", encoding="utf-8")
+            note = Path(directory) / "memory/vault/wiki/note.md"
+            note.parent.mkdir(parents=True)
+            note.write_text("local note", encoding="utf-8")
             self.assertEqual(list(source_lines()), [("memory/episodes/.gitkeep", 1, "keep")])
 
     def test_optional_private_terms(self):

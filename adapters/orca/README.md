@@ -40,6 +40,8 @@ python -B adapters/orca/export_episode.py --item 42 --project demo --dry-run --j
 python -B adapters/orca/export_episode.py --item 42 --project demo
 ```
 
+本地已初始化 `memory/vault/raw/` 或传入 `--vault` 时，`export_episode.py` 写入胶囊后会自动将同一份已脱敏内容镜像到 `memory/vault/raw/episodes/<project>/`（指定 vault 时以该目录为根）。
+
 **隔月召回**时先搜记得的词，再把第一列的 ID 填进第二条命令，读原文并核对替代关系。`--prefer-project` 只在同分时优先当前项目，其他项目也能搜到。
 
 ```sh
