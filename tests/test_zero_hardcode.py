@@ -34,16 +34,20 @@ def binding_models(node):
                 yield from binding_models(value)
 
 
-def local_model_names():
-    for path in LOCAL_DATA:
+def data_model_names(paths=LOCAL_DATA):
+    for path in sorted(paths):
         if not (ROOT / path).is_file():
             continue
         data = json.loads((ROOT / path).read_text(encoding="utf-8"))
-        if path == "routing/catalog.json":
+        if "codex" in data or "agy" in data:
             yield from (m["slug"] for m in data.get("codex", {}).get("models", []))
             yield from data.get("agy", {}).get("models", [])
         else:
             yield from binding_models(data)
+
+
+def local_model_names():
+    return data_model_names(LOCAL_DATA)
 
 
 def model_pattern(*documents, local_names=()):
@@ -59,15 +63,19 @@ def model_pattern(*documents, local_names=()):
     names.update(m["slug"] for m in models)
     efforts.update(level for m in models for level in m["supported_reasoning_levels"])
     tokens = {part for name in names for part in name.split("-") if part and not part.isdecimal()}
-    # Local slugs may contain ordinary words or host names. Match them only in full.
+    # Match full model slugs and trailing-hyphen prefixes without splitting ordinary words.
     names.update(name for name in local_names if isinstance(name, str) and name)
-    # Individual words may occur inside schema fields such as supported_reasoning_levels.
-    features = [re.escape(name) for name in sorted(names)]
-    features.extend(r"(?<!_)" + re.escape(token) + r"(?!_)" for token in sorted(tokens - efforts))
     # Also flag previously unseen versioned slugs and context-size shorthand.
     baseline = r"[a-z][a-z0-9]*-\d+\.\d+(?:-[a-z0-9.-]+)?|[a-z]+-\d+-[a-z]+-(?:\w*high|medium|low)|\d{3,}k"
-    alternatives = "|".join([baseline, *features])
-    return re.compile(r"(?<![a-z0-9])(?:" + alternatives + r")(?![a-z0-9])", re.I)
+    features = [r"(?<![a-z0-9])(?:" + baseline + r")(?![a-z0-9])"]
+    for name in sorted(names):
+        if name.endswith("-"):
+            features.append(r"(?<![a-z0-9])" + re.escape(name))
+        else:
+            features.append(r"(?<![a-z0-9])" + re.escape(name) + r"(?![a-z0-9])")
+    # Individual words may occur inside schema fields such as supported_reasoning_levels.
+    features.extend(r"(?<![a-z0-9_])" + re.escape(token) + r"(?![a-z0-9_])" for token in sorted(tokens - efforts))
+    return re.compile("|".join(features), re.I)
 
 
 def private_terms():
@@ -101,9 +109,7 @@ def source_lines():
 
 
 def model_violations():
-    examples = [json.loads((ROOT / path).read_text(encoding="utf-8"))
-                for path in sorted(MODEL_DATA - LOCAL_DATA)]
-    pattern = model_pattern(*examples, local_names=local_model_names())
+    pattern = model_pattern(local_names=data_model_names(MODEL_DATA))
     return [f"{path}:{n}" for path, n, line in source_lines()
             if path not in MODEL_DATA and pattern.search(line.replace("Claude Code", ""))]
 
@@ -129,6 +135,22 @@ class HardcodeBoundary(unittest.TestCase):
                 self.assertEqual(model_violations(), [])
                 doc.write_text(names[0] + "\n" + bindings["slots"]["custom"]["model"], encoding="utf-8")
                 self.assertEqual(model_violations(), ["guide.md:1", "guide.md:2"])
+
+    def test_example_placeholder_words_do_not_false_positive_but_full_slugs_and_prefixes_fail(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "routing").mkdir()
+            for path in MODEL_DATA - LOCAL_DATA:
+                shutil.copyfile(ROOT / path, root / path)
+            doc = root / "guide.md"
+            doc.write_text("primary fast long family legacy reasoning xlegacy-family-ok", encoding="utf-8")
+            with patch(__name__ + ".ROOT", root):
+                self.assertEqual(model_violations(), [])
+                full_slug = "coder-" + "primary"
+                prefix_variant = "legacy-" + "family-next"
+                versioned = "other-" + "1.2-next"
+                doc.write_text("\n".join((full_slug, prefix_variant, versioned)), encoding="utf-8")
+                self.assertEqual(model_violations(), ["guide.md:1", "guide.md:2", "guide.md:3"])
 
     def test_public_files_have_no_runtime_data_ports_or_secrets(self):
         for path in public_files():

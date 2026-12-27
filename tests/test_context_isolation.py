@@ -13,6 +13,11 @@ from core import recall
 from core.capsule import write_capsule
 
 
+_PROCESS_ENV_KEYS = frozenset(
+    {"PATH", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "TMP", "TEMP"}
+)
+
+
 class ContextIsolationTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
@@ -28,8 +33,10 @@ class ContextIsolationTests(unittest.TestCase):
             )
 
     def run_recall(self, args, environ):
+        env = {k: v for k, v in os.environ.items() if k.upper() in _PROCESS_ENV_KEYS}
+        env.update(environ)
         output, errors = io.StringIO(), io.StringIO()
-        with patch.dict(os.environ, environ, clear=True), redirect_stdout(output), redirect_stderr(errors):
+        with patch.dict(os.environ, env, clear=True), redirect_stdout(output), redirect_stderr(errors):
             status = recall.main(["--root", str(self.root), *args])
         raw = output.getvalue()
         return status, (json.loads(raw) if raw else None), errors.getvalue()
@@ -105,6 +112,20 @@ class ContextIsolationTests(unittest.TestCase):
                  "--expected-branch", branch + "-wrong", "--expected-commit", commit, "--json"],
                 {"ORCA_CHAT_ID": "one"},
             )
+        self.assertEqual(raised.exception.code, 2)
+
+    def test_missing_git_binary_rejects_cross_scope_cleanly(self):
+        workspace = self.root / "workspace"
+        repo = workspace / "repo"
+        repo.mkdir(parents=True)
+        with patch("core.context_guard.subprocess.run", side_effect=FileNotFoundError("git")):
+            with self.assertRaises(SystemExit) as raised:
+                self.run_recall(
+                    ["list", "--role", "child", "--scope", "orca_chat_id:two", "--allow-cross-scope",
+                     "--requirement", "REQ-1", "--workspace", str(workspace), "--repo", str(repo),
+                     "--expected-branch", "main", "--expected-commit", "0" * 40, "--json"],
+                    {"ORCA_CHAT_ID": "one"},
+                )
         self.assertEqual(raised.exception.code, 2)
 
     def test_orca_adapter_adds_child_defaults(self):

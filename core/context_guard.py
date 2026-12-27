@@ -36,12 +36,17 @@ _FULL_SHA = re.compile(r"^[0-9a-fA-F]{40}$")
 
 
 def git(repo: Path, *args: str) -> str:
-    result = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except OSError as exc:
+        raise BoundaryError(f"git {' '.join(args)} unavailable in {repo}: {exc}") from exc
     if result.returncode:
         message = result.stderr.strip() or result.stdout.strip()
         raise BoundaryError(f"git {' '.join(args)} failed in {repo}: {message}")
